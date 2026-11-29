@@ -31,7 +31,7 @@ From `docs/build-plan.md`, Phase 8b DONE:
 └──────────────────────────────────────────────┘
 ```
 
-- **Signed in, but the group may see nothing:** "Signed in as bob@company.com. Your group cannot see anything here. Ask whoever runs Custos to add your group." Plus a Sign out link.
+- **Signed in, but the group may see nothing:** identity refuses such a sign-in before any key is made (`NO_READ_SCOPE`, or `NO_MAPPED_GROUP` for a person in no listed group), so no session exists and the dashboard never learns who it was (step 8b). The person sees the catalogue's words, for example "You signed in, but your company groups may not view anything in the dashboard. Next: Ask whoever runs Custos to give your group a read scope (SSO_GROUP_SCOPES).", and "Try again". The earlier wording "Signed in as bob@company.com. Your group cannot see anything here." cannot be reached.
 - **Sign-in failed:** the reason in words, from the refusal catalogue, and a "Try again" button.
 
 ## Header (on every screen after sign-in)
@@ -66,7 +66,7 @@ A thin strip under the header turns red only when a service is down. It says whi
 - **The headline is the five-second answer.** It reads "✓ All clear", or "⚠ 2 problems need attention", followed by one line per problem with its next step. For example: "Revocation service not answering for 40 s. Check that it is running." When an agent was cut off in the last 24 hours, a grey line under the headline names the newest one: "billing-bot was cut off 5 s ago by alice@company.com" (founder, 2026-11-27). The headline stays "All clear", because a cut-off is intended.
 - **"Cut off recently"** lists revoked agents, newest first, each with who did it, when, and the reason given. A new entry is highlighted for 10 seconds (it replaces today's toast). It is grey: a cut-off is intended.
 - **Refusals** are a grey count with a sentence for each, taken from the catalogue. Forged or broken passes are counted here too (founder, 2026-11-13), as one line, over the same last hour: "12 forged or broken passes". If the vault started less than an hour ago, the line adds "since the vault started at 14:01". They come from the vault's in-memory count, not the audit log, so they have no proof link and no agent name (ADR 0022 §6, founder 2026-11-27), and they stay grey however many there are. Clicking any other refusal opens Proof filtered to that agent, with the entry marked (founder, 2026-11-27).
-- **Updates:** about every 2 seconds, as today.
+- **Updates:** about every 2 seconds, as today. Health, the revocation list, its freshness and the forged-pass count are read every 2 s; the refusal sentences and "by alice@company.com" come from the checked audit log, which is read every 15 s (Proof's cadence), so they can lag a cut-off by up to 15 s (step 8b).
 - **The federation panel** is today's "Across organisations", moved here. Its content is unchanged in this phase.
 
 ## Screen 2 — Who can do what: "Who may do what, and for whom?"
@@ -112,7 +112,12 @@ A thin strip under the header turns red only when a service is down. It says whi
 - **The result is one of these:**
   - "✓ Verified" (green);
   - "✗ Tampered" (red), with what was found in words, for example "entry #57 does not match its seal", and the next step;
-  - "Needs a person": a new seal key, with the `--accept-key` instruction;
+  - "Needs a person": the audit record is sealed with a key the dashboard was not told to accept (step 8b; replaces "a new seal key, with the `--accept-key` instruction"). The dashboard accepts only the seal keys in its own setting, `DASHBOARD_AUDIT_SEAL_KEYS`, never the key the audit service publishes, and shows no entries until a person adds one. The wording, exactly:
+    - headline: "! Needs a person";
+    - no key set: "The dashboard has not been given a seal key to accept, so it cannot say whether the audit record was changed. The record's seal key is z6Mk…."
+    - a different key: "The audit record is sealed with a key the dashboard was not told to accept: z6Mk…. It may be a planned key change, or not."
+    - next step, both: "Next: Check this key with whoever runs the audit service. If it is theirs, add it to the dashboard's accepted seal keys (the DASHBOARD_AUDIT_SEAL_KEYS setting) and restart the dashboard. custos audit-log --accept-key does not change what the dashboard accepts."
+    - `pnpm demo` and the image stack pass the key they generated, so they show "Verified".
   - "Cannot check right now" (red), when the audit service is not answering.
 - **Every event is one sentence.** Clicking it shows the raw record, its hash and the signature check for that entry.
 - **The filter** narrows the list to one agent. That covers DONE point 2, showing proof for the agent that was cut off.
