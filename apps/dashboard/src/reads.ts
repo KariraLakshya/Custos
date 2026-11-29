@@ -78,13 +78,6 @@ export function newSessionReads(): SessionReads {
   return new Map();
 }
 
-/** The person's key no longer works (a `401` on a read their scopes allow): the session ends. */
-export class SessionEnded extends Error {
-  constructor() {
-    super("the session's key was refused");
-  }
-}
-
 export interface Reader {
   read<K extends PartName>(session: Session<SessionReads>, name: K): Promise<Source<PartTypes[K]>>;
   health(): Promise<{
@@ -245,7 +238,12 @@ export function createReader(deps: {
     const { service } = PARTS[name];
     const out = await load(name, session.key);
     const readAt = clock.now().toISOString();
-    if (out.kind === "unauthorized") throw new SessionEnded();
+    // A `401` on a read the session's scopes allow is a failed part, not
+    // the end of the session: the services' lockout is per source address,
+    // and every session reads from this one, so ten bad keys typed on the
+    // same host would otherwise sign everyone out (and each sign-in again
+    // would mint a key nothing can revoke). The session ends with its key's
+    // expiry or a sign-out (ADR 0022 §4).
     let source: Source<PartTypes[K]>;
     if (out.kind === "ok") {
       source = { state: "ok", data: out.data, readAt };

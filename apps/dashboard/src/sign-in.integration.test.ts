@@ -189,7 +189,9 @@ afterAll(async () => {
   await vaultDb.$client.end();
   await revocationDb.$client.end();
   await auditDb.$client.end();
-});
+  // Five servers and four pools close here; under a full parallel run this
+  // once took longer than the default 30 s hook timeout.
+}, 90_000);
 
 const cookiesOf = (response: Response) => response.headers.getSetCookie();
 const pairOf = (cookies: string[], name: string) =>

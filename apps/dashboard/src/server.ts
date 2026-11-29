@@ -12,13 +12,7 @@ import { refusalFor } from "@custos/contracts";
 import { createLogger } from "@custos/observability";
 import { z } from "zod";
 import { dashboardConfig, loadDashboardEnv, type DashboardConfig } from "./env.js";
-import {
-  createReader,
-  newSessionReads,
-  SessionEnded,
-  type Reader,
-  type SessionReads,
-} from "./reads.js";
+import { createReader, newSessionReads, type Reader, type SessionReads } from "./reads.js";
 import {
   cookieValue,
   createSessions,
@@ -414,16 +408,7 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
       if (signedIn === undefined) return signedOut(reply);
       const query = schema.safeParse(request.query);
       if (!query.success) return reply.code(400).send({ error: { code: "INVALID_INPUT" } });
-      try {
-        return await handler(signedIn.session, query.data);
-      } catch (error) {
-        if (error instanceof SessionEnded) {
-          sessions.end(signedIn.id);
-          request.log.info({ code: "KEY_REFUSED" }, "dashboard session ended");
-          return signedOut(reply);
-        }
-        throw error;
-      }
+      return handler(signedIn.session, query.data);
     });
   }
 

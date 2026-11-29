@@ -586,16 +586,17 @@ describe("the key stays on the server", () => {
     expect(logged).not.toMatch(/custos_(session|pending)=/);
   });
 
-  it("a key the services refuse ends the session at once (screen I)", async () => {
+  it("a key a service refuses is a red part, not the end of the session (the lockout is per address)", async () => {
     const { get, signIn, fake } = await dashboard();
     const session = await signIn();
     fake.route("GET http://identity.test/agents", () =>
       json(401, { error: { code: "UNAUTHORIZED" } }),
     );
-    const refused = await get("/api/now", session);
-    expect(refused.statusCode).toBe(401);
-    expect(refused.json()).toEqual({ error: { code: "UNAUTHORIZED" } });
-    expect((await get("/api/session", session)).statusCode).toBe(401);
+    const now = await get("/api/now", session);
+    expect(now.statusCode).toBe(200);
+    expect(now.json().headline.tone).toBe("red");
+    expect(now.json().headline.problems[0].text).toContain("identity service");
+    expect((await get("/api/session", session)).statusCode).toBe(200);
   });
 });
 
