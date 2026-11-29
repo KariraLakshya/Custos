@@ -145,6 +145,22 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
       "request",
     );
   });
+  // Fastify's default error log carries the request with its URL: log the path only.
+  app.setErrorHandler(async (error, request, reply) => {
+    const status = (error as { statusCode?: number }).statusCode ?? 500;
+    request.log.error(
+      {
+        method: request.method,
+        path: request.url.split("?")[0],
+        status,
+        err: error instanceof Error ? error.message : String(error),
+      },
+      "request failed",
+    );
+    return reply
+      .code(status >= 400 && status < 600 ? status : 500)
+      .send({ error: { code: status < 500 ? "INVALID_INPUT" : "INTERNAL" } });
+  });
   // A sign-out form's body is ignored, never parsed.
   app.addContentTypeParser("application/x-www-form-urlencoded", (_request, _payload, done) =>
     done(null, undefined),

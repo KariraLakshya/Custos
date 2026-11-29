@@ -517,6 +517,19 @@ describe("browser and same-machine protections (ADR 0022 §4)", () => {
     }
   });
 
+  it("refuses an oversized body, and the error log names the path, never the query", async () => {
+    const { app, log } = await dashboard();
+    const response = await app.inject({
+      method: "POST",
+      url: "/logout?code=SECRETINTHEQUERY",
+      headers: { ...HOST, origin: ORIGIN, "content-type": "application/json" },
+      payload: JSON.stringify({ pad: "x".repeat(4096) }),
+    });
+    expect(response.statusCode).toBe(413);
+    expect(log.text()).toContain('"path":"/logout"');
+    expect(log.text()).not.toContain("SECRETINTHEQUERY");
+  });
+
   it("refuses a malformed query on an /api route", async () => {
     const { get, signIn } = await dashboard();
     const session = await signIn();
