@@ -110,6 +110,7 @@ describe("first visit", () => {
         agents: empty,
         revocations: ok({ tombstones: [] }),
         ledger: base.ledger,
+        forged: ok({ lastHour: 0, countingSince: clean.now }),
       }),
       whoView({
         agents: empty,

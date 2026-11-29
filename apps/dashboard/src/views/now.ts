@@ -13,6 +13,7 @@ import {
   SERVICES,
   within,
   type AgentsAnswer,
+  type ForgedPasses,
   type Health,
   type LedgerCheck,
   type Panel,
@@ -57,6 +58,11 @@ export interface RefusalItem {
   readonly time: Escaped;
   readonly text: Escaped;
   readonly tone: "grey" | "red";
+  /**
+   * Which entry this is, so a click opens Proof for that agent with the entry
+   * marked (founder, 2026-11-27). Undefined for a refusal that names no agent.
+   */
+  readonly ref: { readonly did: Escaped; readonly seq: number } | undefined;
 }
 
 export interface NowView {
@@ -66,6 +72,12 @@ export interface NowView {
     /** Under "All clear": what was checked. Under a problem count: one line per problem. */
     readonly detail: Escaped | undefined;
     readonly problems: readonly Problem[];
+    /**
+     * Grey, under the headline: the newest cut-off of the last 24 hours,
+     * "billing-bot was cut off 5 s ago by alice@company.com" (founder,
+     * 2026-11-27). A cut-off is intended, so "All clear" stays.
+     */
+    readonly cutOff: Escaped | undefined;
   };
   readonly cutOff: Panel<{
     readonly items: readonly CutOffItem[];
@@ -76,6 +88,12 @@ export interface NowView {
     readonly text: Escaped;
     readonly items: readonly RefusalItem[];
   }>;
+  /**
+   * One grey line within the refusals: "12 forged or broken passes", from the
+   * vault's in-memory count (ADR 0022 §6). No agent name and no proof link,
+   * and grey however many. Undefined while loading or when there are none.
+   */
+  readonly forged: { readonly tone: "grey"; readonly text: Escaped } | undefined;
   readonly services: readonly {
     readonly name: Escaped;
     readonly tone: "grey" | "red";
@@ -90,6 +108,17 @@ export interface NowInput {
   readonly agents: Source<AgentsAnswer>;
   readonly revocations: Source<RevocationsAnswer>;
   readonly ledger: Source<LedgerCheck>;
+  readonly forged: Source<ForgedPasses>;
+  /** When each service that is down was first seen not answering (screen D). */
+  readonly downSince?: Partial<Readonly<Record<ServiceName, string>>>;
+}
+
+/** "40 s", "3 min", "2 h": how long something has lasted. */
+function lasting(since: string, now: Date): string {
+  const seconds = Math.max(0, Math.floor((now.getTime() - Date.parse(since)) / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
+  return `${Math.floor(seconds / 3600)} h`;
 }
 
 const problem = (text: string, next: string): Problem => ({
@@ -106,13 +135,20 @@ export function nowView(input: NowInput): NowView {
 
   // --- services ---
   const down = new Set<ServiceName>(SERVICES.filter((s) => input.health[s] === "down"));
-  for (const source of [input.freshness, input.agents, input.revocations, input.ledger]) {
+  for (const source of [
+    input.freshness,
+    input.agents,
+    input.revocations,
+    input.ledger,
+    input.forged,
+  ]) {
     if (source.state === "failed") down.add(source.service);
   }
   for (const service of SERVICES.filter((s) => down.has(s))) {
+    const since = isoTime(input.downSince?.[service]);
     problems.push(
       problem(
-        `The ${service} service is not answering.${service === "audit" ? " Proof cannot be checked." : ""}`,
+        `The ${service} service is not answering${since === undefined ? "" : ` for ${lasting(since, now)}`}.${service === "audit" ? " Proof cannot be checked." : ""}`,
         `Check that the ${service} service is running.`,
       ),
     );
@@ -123,7 +159,7 @@ export function nowView(input: NowInput): NowView {
     const checked = isoTime(input.freshness.data.checkedAt);
     problems.push(
       problem(
-        `The vault's list of cut-off agents is out of date${checked === undefined ? "" : ` (last checked ${clock(checked)})`}, so it is refusing every call.`,
+        `The vault's list of cut-off agents is out of date${checked !== undefined ? ` (last checked ${clock(checked)})` : input.freshness.data.checkedAt === null ? " (not checked yet)" : ""}, so it is refusing every call.`,
         REFUSALS.REVOCATION_STATE_STALE.nextStep,
       ),
     );
@@ -174,17 +210,24 @@ export function nowView(input: NowInput): NowView {
   // --- the headline ---
   const loading =
     SERVICES.some((s) => input.health[s] === "unknown") ||
-    [input.freshness, input.revocations, input.ledger].some((s) => s.state === "loading");
+    [input.freshness, input.revocations, input.ledger, input.forged].some(
+      (s) => s.state === "loading",
+    );
+  const checkedAt = input.freshness.state === "ok" ? input.freshness.data.checkedAt : undefined;
+  const checkedTime = isoTime(checkedAt);
   const freshnessWords =
-    input.freshness.state === "ok" && isoTime(input.freshness.data.checkedAt) !== undefined
-      ? ` · revocation list checked ${ago(input.freshness.data.checkedAt, now)}`
-      : "";
+    checkedAt === null
+      ? " · revocation list not checked yet"
+      : checkedTime !== undefined
+        ? ` · revocation list checked ${ago(checkedTime, now)}`
+        : "";
   const unseen = [
     ...(input.freshness.state === "forbidden" ? ["how fresh the revocation list is"] : []),
     ...(input.revocations.state === "forbidden" ? ["cut-off agents"] : []),
     ...(verdict.kind === "forbidden" ? ["the audit record"] : []),
+    ...(input.forged.state === "forbidden" ? ["forged or broken passes"] : []),
   ];
-  const headline: NowView["headline"] =
+  const headlineBase: Omit<NowView["headline"], "cutOff"> =
     problems.length > 0
       ? {
           tone: "red",
@@ -213,6 +256,20 @@ export function nowView(input: NowInput): NowView {
 
   // --- cut off recently ---
   const by = verified === undefined ? undefined : revokers(verified.records);
+  const newest =
+    input.revocations.state === "ok"
+      ? cutOffsOf(input.revocations.data)?.find((c) => within(c.revokedAt, now, CUT_OFF_WINDOW_MS))
+      : undefined;
+  const newestBy = newest === undefined ? undefined : by?.get(newest.agentDid);
+  const headline: NowView["headline"] = {
+    ...headlineBase,
+    cutOff:
+      newest === undefined
+        ? undefined
+        : escapeHtml(
+            `${label(newest.agentDid)} was cut off ${ago(newest.revokedAt, now)}${newestBy === undefined ? "" : ` by ${newestBy}`}`,
+          ),
+  };
   const cutOff = panelOf(input.revocations, "cut-off agents", (answer) => {
     const cutOffs = cutOffsOf(answer);
     if (cutOffs === undefined) return undefined;
@@ -246,10 +303,12 @@ export function nowView(input: NowInput): NowView {
           const items = recentRefusals
             .map(({ seq, record }) => ({ seq, record }))
             .sort((a, b) => b.seq - a.seq)
-            .map(({ record }): RefusalItem => ({
+            .map(({ seq, record }): RefusalItem => ({
               time: escapeHtml(clock(record.recordedAt)),
               text: escapeHtml(sentenceOf(record, label, roots)),
               tone: refusalOfRecord(record)?.entry.severity === "alarm" ? "red" : "grey",
+              ref:
+                record.agentDid === undefined ? undefined : { did: didText(record.agentDid), seq },
             }));
           return {
             state: "ok",
@@ -277,6 +336,26 @@ export function nowView(input: NowInput): NowView {
               text: escapeHtml("Refusals cannot be counted until the audit record can be checked."),
             };
 
+  // --- forged or broken passes (the vault's count, not the audit log) ---
+  const grey = (text: string) => ({ tone: "grey" as const, text: escapeHtml(text) });
+  const uncounted = "Forged or broken passes cannot be counted right now.";
+  let forged: NowView["forged"];
+  if (input.forged.state === "forbidden") {
+    forged = grey("Your group cannot see forged or broken passes.");
+  } else if (input.forged.state === "failed") {
+    forged = grey(uncounted);
+  } else if (input.forged.state === "ok") {
+    const { lastHour, countingSince } = input.forged.data;
+    const started = isoTime(countingSince);
+    if (!Number.isSafeInteger(lastHour) || lastHour < 0) forged = grey(uncounted);
+    else if (lastHour > 0) {
+      const recent = started !== undefined && within(started, now, REFUSAL_WINDOW_MS);
+      forged = grey(
+        `${lastHour} forged or broken ${lastHour === 1 ? "pass" : "passes"}${recent ? ` since the vault started at ${clock(started)}` : ""}`,
+      );
+    }
+  }
+
   const services = SERVICES.map((service) => ({
     name: escapeHtml(service),
     tone: down.has(service) ? ("red" as const) : ("grey" as const),
@@ -289,5 +368,5 @@ export function nowView(input: NowInput): NowView {
     ),
   }));
 
-  return { headline, cutOff, refusals, services };
+  return { headline, cutOff, refusals, forged, services };
 }

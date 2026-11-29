@@ -1,4 +1,4 @@
-import { DEMO_KEY_LIFETIME_MS, buildServiceEnv, waitUntilReady } from "../demo.js";
+import { DEMO_KEY_LIFETIME_MS, auditSealKey, buildServiceEnv, waitUntilReady } from "../demo.js";
 import type { DemoChild, DemoDeps, DemoHandle, ServiceSpec } from "../demo.js";
 import type { StoryDeps, StoryResult } from "./story.js";
 
@@ -169,6 +169,8 @@ export async function startFederationDemo(deps: FederationDemoDeps): Promise<Dem
     await Promise.race([Promise.all(waits), deps.sleep(STOP_WAIT_MS)]);
   };
 
+  // B's dashboard accepts B's audit seal key (screen G).
+  const sealKey = await auditSealKey(seeds.AUDIT_SIGNING_SEED);
   try {
     for (const role of ROLES) {
       let hasExited = false;
@@ -177,6 +179,7 @@ export async function startFederationDemo(deps: FederationDemoDeps): Promise<Dem
         databaseUrl: deps.databaseUrl,
         keys,
         seeds,
+        auditSealKey: sealKey,
       });
       if (role.organisation === "A") env["AUDIT_URL"] = A_AUDIT_URL;
       const child = deps.spawn(`${deps.repoRoot}/${role.dir}/dist/index.js`, {

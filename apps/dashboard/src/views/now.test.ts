@@ -26,6 +26,7 @@ async function inputFor(fixture: Fixture, overrides: Partial<NowInput> = {}): Pr
     agents: ok(fixture.agents),
     revocations: ok(fixture.revocations),
     ledger: ok(await checkLedger(fixture)),
+    forged: ok({ lastHour: 0, countingSince: "2026-11-20T12:00:00.000Z" }),
     ...overrides,
   };
 }
@@ -72,6 +73,7 @@ describe("Now, against the recorded fixtures", () => {
       text: "✓ All clear",
       detail: "Every service answering · revocation list checked 3 s ago",
       problems: [],
+      cutOff: "billing-bot was cut off 5 min ago by alice@company.com",
     });
   });
 
@@ -107,11 +109,13 @@ describe("Now, against the recorded fixtures", () => {
         time: "14:06",
         text: "billing-bot asked to use mock-database (query): refused. This agent, or an agent it is acting for, has been cut off from every tool.",
         tone: "grey",
+        ref: { did: BILLING, seq: 7 },
       },
       {
         time: "14:03",
         text: "billing-bot asked to use stripe (list-customers): refused. This agent has not been given this tool.",
         tone: "grey",
+        ref: { did: BILLING, seq: 5 },
       },
     ]);
   });
@@ -407,6 +411,7 @@ describe("a missing scope and loading", () => {
       agents: { state: "loading" },
       revocations: { state: "loading" },
       ledger: { state: "loading" },
+      forged: { state: "loading" },
     });
     expect(view.headline).toEqual({
       tone: "grey",
@@ -571,5 +576,174 @@ describe("escaping", () => {
     const view = nowView({ ...cleanInput, ledger: verifiedWith([revoke]) });
     if (view.cutOff.state !== "ok") throw new Error("expected ok");
     expect(view.cutOff.data.items[0]!.text).toBe("cut off 5 min ago by &lt;b&gt;mallory&lt;/b&gt;");
+  });
+});
+
+describe("Now, journey review 2026-11-27 (step 8b)", () => {
+  const NOW = new Date(clean.now);
+  const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOString();
+
+  it("names the newest cut-off of the last 24 h under the headline, in grey, and stays All clear", () => {
+    const view = nowView({
+      ...cleanInput,
+      revocations: ok({
+        tombstones: [
+          tombstone({ agentDid: "did:web:x:agents:old", revokedAt: minutesAgo(60) }),
+          tombstone({
+            agentDid: BILLING,
+            revokedAt: new Date(NOW.getTime() - 5_000).toISOString(),
+          }),
+        ],
+      }),
+    });
+    expect(view.headline.tone).toBe("green");
+    expect(view.headline.text).toBe("✓ All clear");
+    expect(view.headline.cutOff).toBe("billing-bot was cut off 5 s ago by alice@company.com");
+  });
+
+  it("no cut-off line when the newest cut-off is older than 24 h, or cut-offs cannot be seen", () => {
+    const old = nowView({
+      ...cleanInput,
+      revocations: ok({
+        tombstones: [tombstone({ agentDid: BILLING, revokedAt: "2026-11-18T10:00:00.000Z" })],
+      }),
+    });
+    expect(old.headline.cutOff).toBeUndefined();
+    const unseen = nowView({
+      ...cleanInput,
+      revocations: { state: "forbidden", service: "revocation" },
+    });
+    expect(unseen.headline.cutOff).toBeUndefined();
+  });
+
+  it("a cut-off with no checked audit record names nobody", () => {
+    const view = nowView({ ...cleanInput, ledger: { state: "forbidden", service: "audit" } });
+    expect(view.headline.cutOff).toBe("billing-bot was cut off 5 min ago");
+  });
+
+  it("forged or broken passes: one grey line, no agent and no proof link", () => {
+    const view = nowView({
+      ...cleanInput,
+      forged: ok({ lastHour: 12, countingSince: "2026-11-19T09:00:00.000Z" }),
+    });
+    expect(view.forged).toEqual({ tone: "grey", text: "12 forged or broken passes" });
+    expect(view.headline.tone).toBe("green");
+    expect(JSON.stringify(view.forged)).not.toMatch(/attack|billing|did:/i);
+  });
+
+  it("says since when the vault has counted, if it started within the hour", () => {
+    const view = nowView({
+      ...cleanInput,
+      forged: ok({ lastHour: 1, countingSince: minutesAgo(9) }),
+    });
+    expect(view.forged?.text).toBe(
+      `1 forged or broken pass since the vault started at ${minutesAgo(9).slice(11, 16)}`,
+    );
+  });
+
+  it("stays grey however many there are", () => {
+    const view = nowView({
+      ...cleanInput,
+      forged: ok({ lastHour: 1_000_000, countingSince: minutesAgo(600) }),
+    });
+    expect(view.forged?.tone).toBe("grey");
+    expect(view.headline.tone).toBe("green");
+  });
+
+  it("no line for none, or while loading", () => {
+    expect(nowView(cleanInput).forged).toBeUndefined();
+    expect(nowView({ ...cleanInput, forged: { state: "loading" } }).forged).toBeUndefined();
+  });
+
+  it("an unreadable count is words, not a number", () => {
+    const view = nowView({
+      ...cleanInput,
+      forged: ok({ lastHour: -1, countingSince: "x" }),
+    });
+    expect(view.forged?.text).toBe("Forged or broken passes cannot be counted right now.");
+  });
+
+  it("a vault that does not answer for the count is red through services; the line stays grey", () => {
+    const view = nowView({ ...cleanInput, forged: { state: "failed", service: "vault" } });
+    expect(view.forged).toEqual({
+      tone: "grey",
+      text: "Forged or broken passes cannot be counted right now.",
+    });
+    expect(view.headline.tone).toBe("red");
+    expect(view.services.find((s) => s.name === "vault")?.tone).toBe("red");
+  });
+
+  it("branch C, audit:read only: freshness unseen, grey headline naming it, never All clear", () => {
+    const view = nowView({
+      ...cleanInput,
+      freshness: { state: "forbidden", service: "vault" },
+      revocations: { state: "forbidden", service: "revocation" },
+    });
+    expect(view.headline.tone).toBe("grey");
+    expect(view.headline.text).not.toContain("All clear");
+    expect(view.headline.detail).toContain("how fresh the revocation list is");
+  });
+
+  it("branch C, revocations:read only: refusals and forged passes unseen, never All clear", () => {
+    const view = nowView({
+      ...cleanInput,
+      ledger: { state: "forbidden", service: "audit" },
+      forged: { state: "forbidden", service: "vault" },
+    });
+    expect(view.headline.tone).toBe("grey");
+    expect(view.headline.text).not.toContain("All clear");
+    expect(view.headline.detail).toContain("forged or broken passes");
+    expect(view.forged).toEqual({
+      tone: "grey",
+      text: "Your group cannot see forged or broken passes.",
+    });
+  });
+
+  it("a revocation list not checked yet is said in words", () => {
+    const fresh = nowView({ ...cleanInput, freshness: ok({ checkedAt: null, stale: false }) });
+    expect(fresh.headline.detail).toBe("Every service answering · revocation list not checked yet");
+    const stale = nowView({ ...cleanInput, freshness: ok({ checkedAt: null, stale: true }) });
+    expect(stale.headline.problems[0]!.text).toBe(
+      "The vault&#39;s list of cut-off agents is out of date (not checked yet), so it is refusing every call.",
+    );
+  });
+
+  it("screen D: a service not answering says for how long", () => {
+    const view = nowView({
+      ...cleanInput,
+      health: { ...ALL_UP, revocation: "down" },
+      downSince: { revocation: new Date(NOW.getTime() - 40_000).toISOString() },
+    });
+    expect(view.headline.problems[0]!.text).toBe(
+      "The revocation service is not answering for 40 s.",
+    );
+    const later = nowView({
+      ...cleanInput,
+      health: { ...ALL_UP, audit: "down" },
+      downSince: { audit: minutesAgo(3) },
+    });
+    expect(later.headline.problems[0]!.text).toBe(
+      "The audit service is not answering for 3 min. Proof cannot be checked.",
+    );
+    const hours = nowView({
+      ...cleanInput,
+      health: { ...ALL_UP, vault: "down" },
+      downSince: { vault: minutesAgo(130) },
+    });
+    expect(hours.headline.problems[0]!.text).toBe("The vault service is not answering for 2 h.");
+  });
+
+  it("a refusal that names no agent has no reference", () => {
+    const control: AuditRecord = {
+      principal: { kind: "operator", id: "k", name: "bob@company.com" },
+      authorityChain: [],
+      action: "policies.write",
+      dataCategories: [],
+      policy: { rule: "control-plane-scope:policies:write", decision: "deny" },
+      recordedAt: minutesAgo(1),
+    };
+    const view = nowView({ ...cleanInput, ledger: verifiedWith([control]) });
+    if (view.refusals.state !== "ok") throw new Error("expected refusals");
+    expect(view.refusals.data.items[0]!.ref).toBeUndefined();
   });
 });

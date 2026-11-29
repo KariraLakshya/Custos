@@ -7,6 +7,7 @@ import {
   DEMO_DASHBOARD_RETURN_URL,
   DEMO_KEY_LIFETIME_MS,
   DEMO_SSO_ISSUER,
+  auditSealKey,
   buildServiceEnv,
   startDemo,
   type DemoChild,
@@ -174,7 +175,18 @@ describe("custos-admin demo", () => {
       expect(envOf("identity")).not.toHaveProperty("REVOCATION_SIGNING_SEED");
       expect(envOf("vault")).toHaveProperty("VAULT_MASTER_KEY");
       expect(envOf("vault")).not.toHaveProperty("IDENTITY_ISSUER_SEED");
-      expect(Object.keys(envOf("dashboard")).filter((k) => /SEED|MASTER|KEY/.test(k))).toEqual([]);
+      // The dashboard holds no secret. Its one KEY-named setting is the audit
+      // log's seal key it accepts (screen G): a public key, derived from the
+      // audit seed, never the seed itself.
+      const dashboardEnv = envOf("dashboard");
+      expect(
+        Object.keys(dashboardEnv).filter(
+          (k) => /SEED|MASTER|KEY/.test(k) && k !== "DASHBOARD_AUDIT_SEAL_KEYS",
+        ),
+      ).toEqual([]);
+      const auditSeed = envOf("audit")["AUDIT_SIGNING_SEED"]!;
+      expect(dashboardEnv["DASHBOARD_AUDIT_SEAL_KEYS"]).toBe(await auditSealKey(auditSeed));
+      expect(dashboardEnv["DASHBOARD_AUDIT_SEAL_KEYS"]).toMatch(/^z6Mk[1-9A-HJ-NP-Za-km-z]+$/);
       // the scripts take no arguments, so nothing secret is in argv
       for (const s of spawned)
         expect(s.script).toMatch(/^\/repo\/(services|apps)\/\w+\/dist\/index\.js$/);
@@ -211,6 +223,7 @@ describe("custos-admin demo", () => {
             CUSTOS_OPERATOR_KEY: "custos_operator_old",
             MTLS_CA: "ca.crt",
             SSO_ISSUER: "http://keycloak.test",
+            DASHBOARD_AUDIT_SEAL_KEYS: "z6MkOldKey",
             PORT: "9999",
             DATABASE_URL: "postgres://elsewhere",
             PATH: "/usr/bin",
@@ -227,6 +240,24 @@ describe("custos-admin demo", () => {
         DATABASE_URL: "postgres://here",
         VAULT_SERVICE_KEY: "custos_service_new",
         VAULT_MASTER_KEY: "aa".repeat(32),
+      });
+    });
+
+    it("gives the dashboard only the seal key it was handed, never a leftover", () => {
+      const env = buildServiceEnv(
+        { name: "dashboard", dir: "apps/dashboard", port: 4005, readyPath: "/" },
+        {
+          baseEnv: { DASHBOARD_AUDIT_SEAL_KEYS: "z6MkOldKey", DASHBOARD_HOST: "0.0.0.0" },
+          databaseUrl: "postgres://here",
+          keys: {},
+          seeds: {},
+          auditSealKey: "z6MkNewKey",
+        },
+      );
+      expect(env).toEqual({
+        PORT: "4005",
+        DATABASE_URL: "postgres://here",
+        DASHBOARD_AUDIT_SEAL_KEYS: "z6MkNewKey",
       });
     });
   });

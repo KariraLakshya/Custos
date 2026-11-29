@@ -44,7 +44,16 @@ const READY_ATTEMPTS = 150;
 const READY_POLL_MS = 200;
 
 /** Variable families a service reads. Anything of these left in the shell is dropped. */
-const OWNED_PREFIXES = ["CUSTOS_", "IDENTITY_", "VAULT_", "REVOCATION_", "AUDIT_", "MTLS_", "SSO_"];
+const OWNED_PREFIXES = [
+  "CUSTOS_",
+  "IDENTITY_",
+  "VAULT_",
+  "REVOCATION_",
+  "AUDIT_",
+  "MTLS_",
+  "SSO_",
+  "DASHBOARD_",
+];
 const OWNED_NAMES = ["PORT", "DATABASE_URL"];
 
 export interface ServiceSpec {
@@ -81,7 +90,7 @@ const DEV_SEAL_STORE_AUDITOR_URL =
  */
 export const DEMO_SSO_ISSUER = "http://localhost:8180/realms/custos";
 const DEMO_SSO_ATTEMPTS = 600;
-/** The dashboard's sign-in return address (ADR 0022 §4); its page comes in a later step. */
+/** The dashboard's sign-in return address (ADR 0022 §4): its default public address + /login/done. */
 export const DEMO_DASHBOARD_RETURN_URL = "http://localhost:4005/login/done";
 const DEMO_SSO_SETTINGS: Readonly<Record<string, string>> = {
   SSO_ISSUER: DEMO_SSO_ISSUER,
@@ -104,7 +113,12 @@ const DEMO_SSO_SETTINGS: Readonly<Record<string, string>> = {
   SSO_RETURN_URLS: JSON.stringify([DEMO_DASHBOARD_RETURN_URL]),
 };
 
-function ownSettings(service: string, keys: Secrets, seeds: Secrets): Record<string, string> {
+function ownSettings(
+  service: string,
+  keys: Secrets,
+  seeds: Secrets,
+  auditSealKey: string | undefined,
+): Record<string, string> {
   switch (service) {
     case "revocation":
       return {
@@ -127,6 +141,10 @@ function ownSettings(service: string, keys: Secrets, seeds: Secrets): Record<str
         // The dev seal store from `pnpm dev` (ADR 0017 part 2a), as its insert-only role.
         AUDIT_SEAL_STORE_URL: DEV_SEAL_STORE_SEALER_URL,
       };
+    case "dashboard":
+      // The audit log's seal key the dashboard accepts (screen G): public,
+      // derived from the seed this demo gave the audit service.
+      return auditSealKey === undefined ? {} : { DASHBOARD_AUDIT_SEAL_KEYS: auditSealKey };
     default:
       return {};
   }
@@ -144,6 +162,8 @@ export function buildServiceEnv(
     readonly databaseUrl: string;
     readonly keys: Secrets;
     readonly seeds: Secrets;
+    /** The audit seal key's public half (multibase), for the dashboard. */
+    readonly auditSealKey?: string;
   },
 ): Record<string, string> {
   const env: Record<string, string> = {};
@@ -158,7 +178,7 @@ export function buildServiceEnv(
     ...env,
     PORT: String(service.port),
     DATABASE_URL: params.databaseUrl,
-    ...ownSettings(service.name, params.keys, params.seeds),
+    ...ownSettings(service.name, params.keys, params.seeds, params.auditSealKey),
   };
 }
 
@@ -287,6 +307,7 @@ export async function startDemo(deps: DemoDeps): Promise<DemoHandle> {
     }
   };
 
+  const sealKey = await auditSealKey(seeds["AUDIT_SIGNING_SEED"]!);
   try {
     for (const service of SERVICES) {
       let exited = false;
@@ -298,6 +319,7 @@ export async function startDemo(deps: DemoDeps): Promise<DemoHandle> {
             databaseUrl: deps.databaseUrl,
             keys,
             seeds,
+            auditSealKey: sealKey,
           }),
           // This demo only: the federation demo shares buildServiceEnv and
           // runs no company login, so its identities must not get these.
@@ -338,7 +360,7 @@ export async function startDemo(deps: DemoDeps): Promise<DemoHandle> {
     throw error;
   }
 
-  printBanner(deps, keys["CUSTOS_OPERATOR_KEY"]!, await auditSealKey(seeds["AUDIT_SIGNING_SEED"]!));
+  printBanner(deps, keys["CUSTOS_OPERATOR_KEY"]!, sealKey);
   return { finished, stop, kill };
 }
 
@@ -348,7 +370,7 @@ export async function startDemo(deps: DemoDeps): Promise<DemoHandle> {
  * to accept against something the audit service does not control. The seed
  * itself is never printed.
  */
-async function auditSealKey(seedHex: string): Promise<string> {
+export async function auditSealKey(seedHex: string): Promise<string> {
   const provider = createLocalKeyProvider({
     importedKeys: { audit: Buffer.from(seedHex, "hex") },
   });
@@ -367,7 +389,8 @@ function printBanner(deps: DemoDeps, operatorKey: string, auditKey: string): voi
     "  audit       http://localhost:4004",
     "",
     `  audit seal key  ${auditKey}`,
-    "  (custos audit-log asks you to accept this key the first time it sees it after a restart)",
+    "  (custos audit-log asks you to accept this key the first time it sees it after a restart;",
+    "   the dashboard is given it at start, as DASHBOARD_AUDIT_SEAL_KEYS)",
     "",
     "Tools mock-database and mock-slack are stored. To try it, open a NEW terminal in an EMPTY",
     "directory (register won't overwrite an agent.json or agent.key from an earlier run).",
@@ -389,7 +412,7 @@ function printBanner(deps: DemoDeps, operatorKey: string, auditKey: string): voi
     "  alice / alice-dev-password   in custos-admins: may do everything",
     "  bob   / bob-dev-password     in no group: refused",
     "  `custos login` signs in as one of them instead of using the key above.",
-    "  Signing in to the dashboard comes in a later step.",
+    "  Dashboard sign-in: http://localhost:4005/login as alice (its signed-in pages come next).",
     "",
     "For `custos audit-log` to also check the seals copied to the separate seal store:",
     "",

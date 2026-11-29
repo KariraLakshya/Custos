@@ -44,6 +44,19 @@ export interface RevocationsAnswer {
   readonly asOf?: unknown;
 }
 
+/**
+ * The audit log is sealed with a key the dashboard was not told to accept
+ * (screen G). The accepted keys come only from the dashboard's own
+ * configuration (`DASHBOARD_AUDIT_SEAL_KEYS`), never from what the audit
+ * service publishes; `configured` is false when none is set at all.
+ */
+export interface SealKeyNotAccepted {
+  readonly code: "SEAL_KEY_NOT_ACCEPTED";
+  /** The key the log is sealed with, or publishes when nothing is sealed yet (multibase). */
+  readonly key: string;
+  readonly configured: boolean;
+}
+
 /** The audit log, pulled and checked with `@custos/audit-client/ledger`. */
 export type LedgerCheck =
   | {
@@ -51,14 +64,28 @@ export type LedgerCheck =
       readonly ledger: PulledAuditLedger;
       readonly delegations: readonly CheckedDelegation[];
     }
-  | { readonly ok: false; readonly error: PullAuditLedgerError | DelegationAuditError };
+  | {
+      readonly ok: false;
+      readonly error: PullAuditLedgerError | DelegationAuditError | SealKeyNotAccepted;
+    };
 
-/** How fresh the vault's view of revocations is, from the back end. */
+/** How fresh the vault's view of revocations is (vault `GET /revocations/freshness`). */
 export interface RevocationFreshness {
-  /** When the vault last confirmed the revocation list. */
-  readonly checkedAt: string;
+  /** When the vault last confirmed the revocation list; null before its first sync. */
+  readonly checkedAt: string | null;
   /** The vault says its view is older than its bound: every call is refused. */
   readonly stale: boolean;
+}
+
+/**
+ * Forged or broken passes the vault refused in the last hour (vault
+ * `GET /refusals/forged-passes`, ADR 0022 §6). An in-memory count: not
+ * evidence, names no agent, and restarts at zero with the vault.
+ */
+export interface ForgedPasses {
+  readonly lastHour: number;
+  /** When the vault started counting (its start). */
+  readonly countingSince: string;
 }
 
 export type Health = Readonly<Record<ServiceName, "answering" | "down" | "unknown">>;

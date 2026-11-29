@@ -169,25 +169,49 @@ importers:
 
   apps/dashboard:
     dependencies:
+      '@custos/audit-client':
+        specifier: workspace:*
+        version: link:../../packages/audit-client
       '@custos/config':
         specifier: workspace:*
         version: link:../../packages/config
       '@custos/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@custos/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@custos/observability':
+        specifier: workspace:*
+        version: link:../../packages/observability
+      fastify:
+        specifier: ^5.12.8
+        version: 5.12.8
       zod:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
-      '@custos/audit-client':
+      '@custos/audit':
         specifier: workspace:*
-        version: link:../../packages/audit-client
-      '@custos/core':
+        version: link:../../services/audit
+      '@custos/control-plane-auth':
         specifier: workspace:*
-        version: link:../../packages/core
+        version: link:../../packages/control-plane-auth
+      '@custos/identity':
+        specifier: workspace:*
+        version: link:../../services/identity
+      '@custos/revocation':
+        specifier: workspace:*
+        version: link:../../services/revocation
+      '@custos/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
       '@custos/tsconfig':
         specifier: workspace:*
         version: link:../../tooling/tsconfig
+      '@custos/vault':
+        specifier: workspace:*
+        version: link:../../services/vault
       '@custos/vitest-config':
         specifier: workspace:*
         version: link:../../tooling/vitest-config

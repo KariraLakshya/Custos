@@ -1,5 +1,5 @@
 import type { AuditRecord } from "@custos/core";
-import { eventSentence, principalLabel } from "@custos/contracts";
+import { eventSentence, plainText, principalLabel } from "@custos/contracts";
 import { escapeHtml, type Escaped } from "./escape.js";
 import {
   agentsOf,
@@ -31,7 +31,32 @@ export type LedgerVerdict =
       readonly meaning: string;
       readonly nextStep: string;
       readonly code: string;
+      /** For "needs-a-person": the seal key the dashboard saw and does not accept. */
+      readonly key?: string;
     };
+
+/** Screen G's next step: the dashboard's own setting, not the CLI's seal file. */
+export const ACCEPT_SEAL_KEY =
+  "Check this key with whoever runs the audit service. If it is theirs, add it to the dashboard's accepted seal keys (the DASHBOARD_AUDIT_SEAL_KEYS setting) and restart the dashboard. custos audit-log --accept-key does not change what the dashboard accepts.";
+
+/**
+ * Screen G: the record is sealed with a key the dashboard does not accept.
+ * The dashboard trusts only the keys in its configuration, never the key a
+ * running audit service publishes, so until a person adds one nothing here
+ * is shown as verified.
+ */
+function needsAPerson(key: string, configured: boolean, code: string): LedgerVerdict {
+  const shown = plainText(key, 128) ?? "(a key that cannot be shown)";
+  return {
+    kind: "needs-a-person",
+    meaning: configured
+      ? `The audit record is sealed with a key the dashboard was not told to accept: ${shown}. It may be a planned key change, or not.`
+      : `The dashboard has not been given a seal key to accept, so it cannot say whether the audit record was changed. The record's seal key is ${shown}.`,
+    nextStep: ACCEPT_SEAL_KEY,
+    code,
+    key: shown,
+  };
+}
 
 const KEEP_AS_IS =
   "Do not delete or repair anything. Keep the audit database as it is and tell whoever is responsible for security.";
@@ -89,16 +114,11 @@ export function ledgerVerdict(source: Source<LedgerCheck>): LedgerVerdict {
         "The identity service's key could not be read, so the hand-offs between agents could not be checked.",
         "Check that the identity service is running.",
       );
+    case "SEAL_KEY_NOT_ACCEPTED":
+      return needsAPerson(error.key, error.configured, error.code);
     case "SEAL_INVALID":
       if (error.error.code === "UNTRUSTED_KEY") {
-        return {
-          kind: "needs-a-person",
-          meaning:
-            "The record is now sealed with a key the dashboard has not seen before. It may be a planned key change, or not.",
-          nextStep:
-            "Run custos audit-log; it shows the new key and how to accept it with --accept-key once you have confirmed it with whoever runs the audit service. Restarting the dashboard makes it trust the new key.",
-          code: `${error.code}/${error.error.code}`,
-        };
+        return needsAPerson(error.error.key, true, `${error.code}/${error.error.code}`);
       }
       return tampered(
         `${error.code}/${error.error.code}`,

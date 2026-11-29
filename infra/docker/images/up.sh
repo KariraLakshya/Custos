@@ -5,9 +5,10 @@
 #   3. migrations, from custos-tools
 #   4. API keys, from custos-tools, unless the file already holds active ones
 #      with every scope they now need
-#   5. the services, in dependency order, waiting until each is healthy,
+#   5. the dashboard's accepted audit seal key (public), from the audit seed
+#   6. the services, in dependency order, waiting until each is healthy,
 #      including the stack's company login (keycloak-sso, before identity)
-#   6. the stand-in tools mock-database and mock-slack stored in the vault,
+#   7. the stand-in tools mock-database and mock-slack stored in the vault,
 #      as `pnpm demo` does
 # Needs `pnpm images:build` first. Prints no secret.
 set -euo pipefail
@@ -63,6 +64,41 @@ else
   done
 fi
 
+# The audit log's seal key the dashboard accepts (screen G, ADR 0022 §5):
+# the public half of the file's AUDIT_SIGNING_SEED, worked out inside
+# custos-tools with Node's own crypto. The seed goes in through the
+# environment, never a command line; only the public key comes out.
+seal_key="$(
+  AUDIT_SIGNING_SEED="$(sed -n 's/^AUDIT_SIGNING_SEED=//p' "$ENV_FILE")"
+  export AUDIT_SIGNING_SEED
+  compose run --rm --no-deps -T -e AUDIT_SIGNING_SEED tools node --input-type=module -e '
+import { createPrivateKey, createPublicKey } from "node:crypto";
+const seed = Buffer.from(process.env.AUDIT_SIGNING_SEED ?? "", "hex");
+if (seed.length !== 32) process.exit(1);
+const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
+const jwk = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "jwk" });
+const bytes = Buffer.concat([Buffer.from([0xed, 0x01]), Buffer.from(jwk.x, "base64url")]);
+const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+let n = BigInt("0x" + bytes.toString("hex"));
+let out = "";
+while (n > 0n) { out = alphabet[Number(n % 58n)] + out; n /= 58n; }
+console.log("z" + out);
+' | tr -d '\r'
+)"
+case "$seal_key" in
+  z6Mk*) ;;
+  *)
+    echo "images: could not work out the audit seal key from $ENV_FILE" >&2
+    exit 1
+    ;;
+esac
+tmp="$ENV_FILE.tmp"
+umask 077
+grep -v '^DASHBOARD_AUDIT_SEAL_KEYS=' "$ENV_FILE" >"$tmp" || true
+echo "DASHBOARD_AUDIT_SEAL_KEYS=$seal_key" >>"$tmp"
+mv "$tmp" "$ENV_FILE"
+echo "images: dashboard accepts the audit seal key $seal_key"
+
 echo "images: starting services (waits for each to be healthy)"
 compose up -d --wait
 
@@ -81,7 +117,7 @@ for (const tool of ["mock-database", "mock-slack"]) {
 
 cat <<'EOF'
 images: Custos is up from its images.
-  dashboard   http://localhost:4005
+  dashboard   http://localhost:4005   (sign in at /login as alice)
   identity    http://localhost:4001   vault       http://localhost:4002
   revocation  http://localhost:4003   audit       http://localhost:4004
   company login (Keycloak)  http://localhost:8280   users alice / alice-dev-password,

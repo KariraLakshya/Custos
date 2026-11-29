@@ -16,12 +16,20 @@ const SECRET_FIELD_NAMES = [
   // An SSO login's operator key, and a dashboard sign-in's one-time code (ADR 0022 §4).
   "operatorKey",
   "loginCode",
+  // The dashboard's session and pending sign-in cookies (ADR 0022 §4), as
+  // request and response headers.
+  "cookie",
+  "set-cookie",
 ];
 
+// A name that is not a plain identifier (`set-cookie`) needs the bracket form.
+const segment = (field: string): string =>
+  /^[A-Za-z_$][\w$]*$/.test(field) ? `.${field}` : `["${field}"]`;
+
 export const redactionPaths = SECRET_FIELD_NAMES.flatMap((field) => [
-  field,
-  `*.${field}`,
-  `*.*.${field}`,
+  segment(field).replace(/^\./, ""),
+  `*${segment(field)}`,
+  `*.*${segment(field)}`,
 ]);
 
 export function createLogger(

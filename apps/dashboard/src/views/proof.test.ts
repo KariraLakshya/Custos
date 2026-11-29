@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AuditRecord } from "@custos/core";
 import type { LedgerCheck, Source } from "./inputs.js";
-import { ledgerVerdict, proofView } from "./proof.js";
+import { ACCEPT_SEAL_KEY, ledgerVerdict, proofView } from "./proof.js";
 import { checkLedger, loadFixture, ok } from "./test-fixtures.js";
 
 const clean = loadFixture("clean");
@@ -120,16 +120,53 @@ describe("Proof, against the recorded fixtures", () => {
     expect(nobody.entries.data.empty).toBe("No entries for this agent.");
   });
 
-  it("needs a person: a seal key the dashboard did not pin", async () => {
+  it("needs a person: a seal key the dashboard was not told to accept (screen G)", async () => {
     const otherKey = delegated.didDocuments.identity.verificationMethod[0]!.publicKeyMultibase;
+    const sealKey = clean.didDocuments.audit.verificationMethod[0]!.publicKeyMultibase;
     const view = proofView({
       ledger: ok(await checkLedger(clean, { trustedKey: otherKey })),
       agents: ok(clean.agents),
     });
     expect(view.result.headline).toBe("! Needs a person");
     expect(view.result.tone).toBe("red");
-    expect(view.result.lines[2]).toBe("Code: SEAL_INVALID/UNTRUSTED_KEY");
-    expect(view.result.lines[1]).toContain("--accept-key");
+    expect(view.result.lines).toEqual([
+      `The audit record is sealed with a key the dashboard was not told to accept: ${sealKey}. It may be a planned key change, or not.`,
+      "Next: Check this key with whoever runs the audit service. If it is theirs, add it to the dashboard&#39;s accepted seal keys (the DASHBOARD_AUDIT_SEAL_KEYS setting) and restart the dashboard. custos audit-log --accept-key does not change what the dashboard accepts.",
+      "Code: SEAL_INVALID/UNTRUSTED_KEY",
+    ]);
+    // Nothing is shown from a record that did not verify.
+    expect(view.entries.state).toBe("unreadable");
+  });
+
+  it("needs a person: no seal key configured at all, naming the key it saw (screen G)", () => {
+    const verdict = ledgerVerdict(
+      ok({
+        ok: false,
+        error: { code: "SEAL_KEY_NOT_ACCEPTED", key: "z6MkSeen", configured: false },
+      }),
+    );
+    expect(verdict).toEqual({
+      kind: "needs-a-person",
+      meaning:
+        "The dashboard has not been given a seal key to accept, so it cannot say whether the audit record was changed. The record's seal key is z6MkSeen.",
+      nextStep: ACCEPT_SEAL_KEY,
+      code: "SEAL_KEY_NOT_ACCEPTED",
+      key: "z6MkSeen",
+    });
+    const changed = ledgerVerdict(
+      ok({ ok: false, error: { code: "SEAL_KEY_NOT_ACCEPTED", key: "z6MkNew", configured: true } }),
+    );
+    expect(changed.kind).toBe("needs-a-person");
+    if (changed.kind !== "needs-a-person") throw new Error("expected needs-a-person");
+    expect(changed.meaning).toContain("z6MkNew");
+  });
+
+  it("a seal key that is not plain text is not shown", () => {
+    const verdict = ledgerVerdict(
+      ok({ ok: false, error: { code: "SEAL_KEY_NOT_ACCEPTED", key: "<b>\n", configured: true } }),
+    );
+    if (verdict.kind !== "needs-a-person") throw new Error("expected needs-a-person");
+    expect(verdict.key).toBe("(a key that cannot be shown)");
   });
 
   it("a log whose hand-offs cannot be checked is not shown as verified", () => {
