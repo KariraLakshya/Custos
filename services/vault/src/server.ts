@@ -20,6 +20,11 @@ import { grantToolAccess } from "./policy/policy.js";
 import { decodeGrantCursor, listGrants } from "./policy/list.js";
 import { createRevocationCache, type RevocationCache } from "./revocation/cache.js";
 import {
+  createForgedPassCounter,
+  isForgedPassAtCall,
+  isForgedPassAtIssue,
+} from "./forged-passes.js";
+import {
   controlPlaneEvent,
   createHttpAuditReporter,
   type AuditReporter,
@@ -231,6 +236,8 @@ export async function buildServer(options: {
   });
   const { keyId: signingKeyId, publicKey: vaultPublicKey } = await keyProvider.createKeyPair();
   const auditReporter = options.auditReporter ?? defaultAuditReporter(options, app);
+  // One per server, in memory: a restart starts again at zero (ADR 0022 §6).
+  const forgedPasses = createForgedPassCounter(clock.now());
 
   const revocation =
     options.revocation ??
@@ -280,6 +287,30 @@ export async function buildServer(options: {
   app.get("/health", async () => ({ status: "ok", service: "vault" }));
 
   app.get("/revocations", async () => revocation.status(clock.now()));
+
+  // Reads for the dashboard (ADR 0022 §3, §6), guarded from their first
+  // commit and not audited, like `GET /policies`. Each has its own scope, so
+  // a group with only one of them still gets the other.
+  //
+  // The vault's view of revocations: when the list was last confirmed (the
+  // signed time of the newest list applied, the same time staleness is
+  // judged by; null before the first), the bound, and whether it is stale.
+  const revocationsReadGuard = requireScope({
+    ...options.controlPlaneAuth,
+    scope: "revocations:read",
+  });
+  app.get("/revocations/freshness", { preHandler: revocationsReadGuard }, async () => {
+    const { freshAsOf, stale } = revocation.status(clock.now());
+    return { checkedAt: freshAsOf, stale, maxStalenessMs: revocation.staleAfterMs };
+  });
+
+  // Forged or broken passes refused in the last hour. Whoever may see
+  // refusals in the audit log may see this count of the ones never written
+  // there (ADR 0022 §6, scope decided in step 8a).
+  const auditReadGuard = requireScope({ ...options.controlPlaneAuth, scope: "audit:read" });
+  app.get("/refusals/forged-passes", { preHandler: auditReadGuard }, async () =>
+    forgedPasses.read(clock.now()),
+  );
 
   // Push endpoint the revocation service broadcasts to. Deliberately
   // unauthenticated at the transport level: the tombstone's own signature is
@@ -425,6 +456,7 @@ export async function buildServer(options: {
         : { delegation: { chain: body.data.delegation, limits: delegationLimits } }),
     });
     if (!result.ok) {
+      if (isForgedPassAtIssue(result.error)) forgedPasses.record(clock.now());
       // Only these codes are genuine authorization decisions about a
       // confirmed identity; the rest (unknown tool, bad credential, signing
       // failure) are not attributable "did this agent's action" outcomes.
@@ -495,6 +527,7 @@ export async function buildServer(options: {
       auditReporter,
     });
     if (!result.ok) {
+      if (isForgedPassAtCall(result.error)) forgedPasses.record(clock.now());
       reply.code(statusFor(result.error.code));
       return { error: result.error };
     }

@@ -68,6 +68,11 @@ export interface RevocationCache {
   ): Result<undefined, TrackAgentError>;
   isStale(now: Date): boolean;
   status(now: Date): RevocationCacheStatus;
+  /**
+   * How old the view may get before it is stale: `maxStalenessMs` plus the
+   * allowed clock skew, the bound `isStale` and `status` use.
+   */
+  readonly staleAfterMs: number;
   acceptTombstone(tombstone: string, now: Date): Promise<Result<string, AcceptTombstoneError>>;
   resync(now: Date): Promise<Result<number, ResyncError>>;
 }
@@ -399,6 +404,8 @@ export function createRevocationCache(params: {
       }
       return ok(undefined);
     },
+
+    staleAfterMs,
 
     isStale(now) {
       if (freshAsOf === null) return true;
