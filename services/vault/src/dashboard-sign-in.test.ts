@@ -57,6 +57,7 @@ const freshEmptyRevocationCache = (): RevocationCache => ({
   verdict: () => "ok",
   trackAgent: () => ok(undefined),
   isStale: () => false,
+  staleAfterMs: 35_000,
   status: () => ({ revokedCount: 0, freshAsOf: new Date().toISOString(), stale: false }),
   acceptTombstone: async () => ok("noop"),
   resync: async () => ok(0),

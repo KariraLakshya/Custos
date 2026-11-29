@@ -6,6 +6,18 @@ This is not the technical handover (that's section 0 of `CLAUDE.md`, written for
 
 ---
 
+## 2026-11-29 — The vault now counts forged passes, and says how fresh its cut-off list is
+
+**Commit:** on branch `feat/vault-forged-count` (Phase 8b, step 8a), pushed 2026-11-29 as a pull request.
+
+**What shipped:** two new things the dashboard can ask the vault (the part of Custos that holds tool passwords and hands out short-lived passes). First, how many forged or broken passes it turned away in the last hour. Second, when it last confirmed its list of cut-off agents, and whether that list is now too old to trust.
+
+**How it works, in plain words:** when someone presents a fake pass, a copied one, or the same request twice, the vault refuses it. Those refusals are deliberately kept out of the audit record, so a stranger cannot fill the evidence log with junk. Instead, the vault keeps a simple tally in memory: one box per minute for the last hour, each with a number in it. It names nobody (a fake pass proves nobody's identity) and starts again at zero when the vault restarts; the answer says when it started counting, so the dashboard can say "since the vault started at 14:01". Refusals that already are in the audit record (not given this tool, cut off) are not counted again, and real faults (a Custos service that cannot be reached) are not counted here because they already show red. Both answers need a key: the tally needs the same permission as reading the audit record, and the list's freshness needs the permission to read cut-offs, so a group can be given one without the other.
+
+**Why it matters:** this was the one thing the agreed dashboard journey needed from the vault that did not exist. With it, the dashboard can show forged passes in grey without putting them in the evidence, and turn red when cut-offs might not be reaching the vault. Next is the dashboard's own server.
+
+---
+
 ## 2026-11-27 — The dashboard's journey is agreed, step by step
 
 **Commit:** on branch `docs/dashboard-journey`, pushed 2026-11-27 as a pull request (documents only).
