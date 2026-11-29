@@ -125,3 +125,25 @@ The vault's revocation view, for monitoring:
 ```json
 { "revokedCount": 1, "freshAsOf": "2026-11-18T10:00:05.000Z", "stale": false }
 ```
+
+## `GET /revocations/freshness`
+
+How fresh the vault's revocation view is, for the dashboard. **Scope:** `revocations:read` (operator).
+
+```json
+{ "checkedAt": "2026-11-18T10:00:05.000Z", "stale": false, "maxStalenessMs": 35000 }
+```
+
+`checkedAt` is the signed time of the newest revocation list the vault has applied, and `null` until it has applied one. `maxStalenessMs` is how old that may get before the view is stale: the configured staleness bound plus the allowed clock difference with the revocation service. While `stale` is `true` the vault refuses every call. Without a key that has the scope: `401 { "error": { "code": "UNAUTHORIZED" } }`. Reads are not audited.
+
+## `GET /refusals/forged-passes`
+
+How many forged or broken passes the vault refused in the last hour. **Scope:** `audit:read` (operator).
+
+```json
+{ "lastHour": 12, "countingSince": "2026-11-18T14:01:00.000Z" }
+```
+
+These refusals are never written to the audit log, so that nobody can fill it with junk; this count is how they are shown. Counted: at `POST /tokens`, `INVALID_AGENT_CREDENTIAL` and `INVALID_PROOF_OF_POSSESSION` (a replayed or wrongly signed request, for example), except `REPLAY_CACHE_FULL`; at `POST /call`, `INVALID_TOKEN`. Refusals that are in the audit log, alarms such as `UNVERIFIABLE_ISSUER`, and requests refused as `INVALID_INPUT` are not counted.
+
+The count is kept in memory, by the minute, and names no agent. It starts at zero when the vault starts; `countingSince` is that time, so a count from a vault up for less than an hour covers only that time. "The last hour" includes its edge, to the minute. Without a key that has the scope: `401 { "error": { "code": "UNAUTHORIZED" } }`. Reads are not audited.
