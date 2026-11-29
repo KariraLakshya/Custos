@@ -30,7 +30,7 @@ import { and, eq } from "drizzle-orm";
 import { createDb } from "./db/client.js";
 import { agentPolicies, toolCredentials } from "./db/schema.js";
 import { buildServer } from "./server.js";
-import type { RevocationCache } from "./revocation/cache.js";
+import { createRevocationCache, type RevocationCache } from "./revocation/cache.js";
 
 const databaseUrl = process.env.DATABASE_URL ?? "postgres://custos:custos@localhost:5433/custos";
 const vaultDb = createDb(databaseUrl);
@@ -148,6 +148,7 @@ function freshEmptyRevocationCache(): RevocationCache {
     verdict: () => "ok",
     trackAgent: () => ok(undefined),
     isStale: () => false,
+    staleAfterMs: 35_000,
     status: () => ({ revokedCount: 0, freshAsOf: new Date().toISOString(), stale: false }),
     acceptTombstone: async () => ok("noop"),
     resync: async () => ok(0),
@@ -1514,5 +1515,257 @@ describe("GET /policies (ADR 0022 §1, §3: policies:read, never open)", () => {
     events.length = 0;
     expect((await list("?limit=1")).statusCode).toBe(200);
     expect(events).toEqual([]);
+  });
+});
+
+describe("dashboard reads of the vault's own state (ADR 0022 §3, §6)", () => {
+  // A guard of its own, so this block's refused keys don't count towards
+  // another block's lockout (ADR 0008 §8).
+  const readPlane = createTestControlPlane(vaultDb);
+  type Scopes = Parameters<typeof readPlane.key>[1];
+  let auditReadKey: string;
+  let revocationsReadKey: string;
+
+  beforeAll(async () => {
+    auditReadKey = await readPlane.key("operator", ["audit:read"]);
+    revocationsReadKey = await readPlane.key("operator", ["revocations:read"]);
+  });
+
+  const allOperatorScopesBut = (scope: string): Scopes =>
+    (
+      [
+        "agents:register",
+        "agents:revoke",
+        "credentials:write",
+        "policies:write",
+        "audit:read",
+        "revocations:read",
+        "policies:read",
+        "agents:read",
+      ] as const
+    ).filter((s) => s !== scope);
+
+  async function vault(options: { revocation?: RevocationCache; clock?: { now(): Date } } = {}) {
+    return buildServer({
+      controlPlaneAuth: readPlane.guard,
+      auditReporter: { report: () => {} },
+      db: vaultDb,
+      cipher,
+      revocation: options.revocation ?? freshEmptyRevocationCache(),
+      connectors: [createMockSlackConnector()],
+      ...(options.clock === undefined ? {} : { clock: options.clock }),
+    });
+  }
+
+  async function forgedCount(app: FastifyInstance) {
+    const response = await app.inject({
+      method: "GET",
+      url: "/refusals/forged-passes",
+      headers: bearer(auditReadKey),
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json() as { lastHour: number; countingSince: string };
+  }
+
+  describe.each([
+    ["/refusals/forged-passes", "audit:read"],
+    ["/revocations/freshness", "revocations:read"],
+  ] as const)("GET %s (%s)", (url, scope) => {
+    it.each([
+      ["no key", async () => null],
+      ["a malformed key", async () => "not-a-custos-key"],
+      [
+        "an expired key",
+        async () =>
+          readPlane.key("operator", [scope], { expiresAt: new Date("2020-01-01T00:00:00Z") }),
+      ],
+      [
+        "a key with every other operator scope but this one",
+        async () => readPlane.key("operator", allOperatorScopesBut(scope)),
+      ],
+    ])("refuses %s with the guard's one 401, showing nothing", async (_label, makeKey) => {
+      const app = await vault();
+      const key = await makeKey();
+      const response = await app.inject({
+        method: "GET",
+        url,
+        ...(key === null ? {} : { headers: bearer(key) }),
+      });
+      expect(response.statusCode).toBe(401);
+      expect(response.json()).toEqual({ error: { code: "UNAUTHORIZED" } });
+      expect(response.headers["access-control-allow-origin"]).toBeUndefined();
+    });
+  });
+
+  it("answers the forged-pass count with audit:read alone, starting at zero", async () => {
+    const clock = mutableClock("2026-11-29T14:01:00.000Z");
+    const app = await vault({ clock });
+    const response = await app.inject({
+      method: "GET",
+      url: "/refusals/forged-passes",
+      headers: bearer(auditReadKey),
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["access-control-allow-origin"]).toBeUndefined();
+    expect(response.json()).toEqual({ lastHour: 0, countingSince: "2026-11-29T14:01:00.000Z" });
+    // The other read's scope does not open this one.
+    const other = await app.inject({
+      method: "GET",
+      url: "/refusals/forged-passes",
+      headers: bearer(revocationsReadKey),
+    });
+    expect(other.statusCode).toBe(401);
+  });
+
+  it("counts a forged token at /call, and not a malformed body", async () => {
+    const app = await vault();
+    const forged = await app.inject({
+      method: "POST",
+      url: "/call",
+      payload: { token: "forged.token", action: "post-message" },
+    });
+    expect(forged.statusCode).toBe(401);
+    expect(forged.json().error.code).toBe("INVALID_TOKEN");
+    expect((await forgedCount(app)).lastHour).toBe(1);
+
+    const malformed = await app.inject({ method: "POST", url: "/call", payload: { action: "x" } });
+    expect(malformed.statusCode).toBe(400);
+    expect((await forgedCount(app)).lastHour).toBe(1);
+  });
+
+  it("counts a replayed proof and a stolen credential at /tokens, not POLICY_DENIED or ACTION_MISMATCH", async () => {
+    await withRegisteredAgent(4701, async (credential) => {
+      const app = await buildServer({
+        controlPlaneAuth: readPlane.guard,
+        auditReporter: { report: () => {} },
+        db: vaultDb,
+        cipher,
+        trustedIssuerDid: credential.issuer,
+        revocation: freshEmptyRevocationCache(),
+        connectors: [createMockSlackConnector()],
+      });
+      const stored = await app.inject({
+        method: "POST",
+        url: "/credentials",
+        headers: bearer(await readPlane.key("operator", ["credentials:write"])),
+        payload: { tool: "mock-slack", secret: "xoxb-fake-bot-token" },
+      });
+      expect(stored.statusCode).toBe(201);
+
+      // Not granted yet: POLICY_DENIED is audited, so it is not counted here.
+      const denied = await app.inject({
+        method: "POST",
+        url: "/tokens",
+        payload: await tokenRequest(credential, "mock-slack", "post-message"),
+      });
+      expect(denied.json().error.code).toBe("POLICY_DENIED");
+      expect((await forgedCount(app)).lastHour).toBe(0);
+
+      const granted = await app.inject({
+        method: "POST",
+        url: "/policies",
+        headers: bearer(await readPlane.key("operator", ["policies:write"])),
+        payload: { agentId: agentDidOf(credential), tool: "mock-slack" },
+      });
+      expect(granted.statusCode).toBe(201);
+      const payload = await tokenRequest(credential, "mock-slack", "post-message");
+      const first = await app.inject({ method: "POST", url: "/tokens", payload });
+      expect(first.statusCode).toBe(200);
+      expect((await forgedCount(app)).lastHour).toBe(0);
+
+      const replayed = await app.inject({ method: "POST", url: "/tokens", payload });
+      expect(replayed.json().error.reason).toBe("REPLAYED");
+      expect((await forgedCount(app)).lastHour).toBe(1);
+
+      const stolen = await app.inject({
+        method: "POST",
+        url: "/tokens",
+        payload: await tokenRequest(credential, "mock-slack", "post-message", {
+          secretKey: generateKeyPair().secretKey,
+        }),
+      });
+      expect(stolen.json().error.reason).toBe("SIGNATURE_INVALID");
+      expect((await forgedCount(app)).lastHour).toBe(2);
+
+      // A genuine token presented for another action: audited, so not counted.
+      const { token } = first.json() as { token: string };
+      const mismatch = await app.inject({
+        method: "POST",
+        url: "/call",
+        payload: { token, action: "delete-channel" },
+      });
+      expect(mismatch.json().error.code).toBe("ACTION_MISMATCH");
+      expect((await forgedCount(app)).lastHour).toBe(2);
+    });
+  });
+
+  it("a new vault (a restart) counts from zero, with its own start time", async () => {
+    const before = await vault();
+    await before.inject({ method: "POST", url: "/call", payload: { token: "x.y", action: "a" } });
+    expect((await forgedCount(before)).lastHour).toBe(1);
+
+    const after = await vault({ clock: mutableClock("2026-11-29T15:30:00.000Z") });
+    expect(await forgedCount(after)).toEqual({
+      lastHour: 0,
+      countingSince: "2026-11-29T15:30:00.000Z",
+    });
+  });
+
+  it("revocation freshness: not checked yet, then checked, then stale", async () => {
+    const revocationApp: FastifyInstance = await buildRevocationServer({
+      signingKey: testRevocationSigningKey(),
+      controlPlaneAuth: controlPlane.guard,
+      db: revocationDb,
+      serviceKey: revocationServiceKey,
+      didDomain: "127.0.0.1:4702",
+      subscriberUrls: [],
+    });
+    await revocationApp.listen({ port: 4702, host: "127.0.0.1" });
+    try {
+      const cache = createRevocationCache({
+        issuerDid: "did:web:127.0.0.1%3A4702",
+        revocationUrl: "http://127.0.0.1:4702",
+        maxStalenessMs: 30_000,
+        maxClockSkewMs: 5_000,
+      });
+      const clock = mutableClock(new Date());
+      const app = await vault({ revocation: cache, clock });
+      const freshness = async () => {
+        const response = await app.inject({
+          method: "GET",
+          url: "/revocations/freshness",
+          headers: bearer(revocationsReadKey),
+        });
+        expect(response.statusCode).toBe(200);
+        expect(response.headers["access-control-allow-origin"]).toBeUndefined();
+        return response.json() as {
+          checkedAt: string | null;
+          stale: boolean;
+          maxStalenessMs: number;
+        };
+      };
+
+      // Before the first sync: no time is invented.
+      expect(await freshness()).toEqual({ checkedAt: null, stale: true, maxStalenessMs: 35_000 });
+
+      const syncedAt = clock.now();
+      expect((await cache.resync(syncedAt)).ok).toBe(true);
+      const checked = await freshness();
+      expect(checked.stale).toBe(false);
+      expect(checked.checkedAt).not.toBeNull();
+      const checkedAt = new Date(checked.checkedAt as string).getTime();
+      expect(checkedAt).toBeLessThanOrEqual(syncedAt.getTime());
+      expect(syncedAt.getTime() - checkedAt).toBeLessThan(2_000);
+
+      // Past the bound (staleness plus clock skew) with no newer list: stale.
+      clock.set(new Date(checkedAt + 35_001));
+      expect(await freshness()).toEqual({
+        checkedAt: checked.checkedAt,
+        stale: true,
+        maxStalenessMs: 35_000,
+      });
+    } finally {
+      await revocationApp.close();
+    }
   });
 });

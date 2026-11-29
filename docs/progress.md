@@ -6,6 +6,90 @@ This is not the technical handover (that's section 0 of `CLAUDE.md`, written for
 
 ---
 
+## 2026-11-29 — The vault now counts forged passes, and says how fresh its cut-off list is
+
+**Commit:** on branch `feat/vault-forged-count` (Phase 8b, step 8a), pushed 2026-11-29 as a pull request.
+
+**What shipped:** two new things the dashboard can ask the vault (the part of Custos that holds tool passwords and hands out short-lived passes). First, how many forged or broken passes it turned away in the last hour. Second, when it last confirmed its list of cut-off agents, and whether that list is now too old to trust.
+
+**How it works, in plain words:** when someone presents a fake pass, a copied one, or the same request twice, the vault refuses it. Those refusals are deliberately kept out of the audit record, so a stranger cannot fill the evidence log with junk. Instead, the vault keeps a simple tally in memory: one box per minute for the last hour, each with a number in it. It names nobody (a fake pass proves nobody's identity) and starts again at zero when the vault restarts; the answer says when it started counting, so the dashboard can say "since the vault started at 14:01". Refusals that already are in the audit record (not given this tool, cut off) are not counted again, and real faults (a Custos service that cannot be reached) are not counted here because they already show red. Both answers need a key: the tally needs the same permission as reading the audit record, and the list's freshness needs the permission to read cut-offs, so a group can be given one without the other.
+
+**Why it matters:** this was the one thing the agreed dashboard journey needed from the vault that did not exist. With it, the dashboard can show forged passes in grey without putting them in the evidence, and turn red when cut-offs might not be reaching the vault. Next is the dashboard's own server.
+
+---
+
+## 2026-11-27 — The dashboard's journey is agreed, step by step
+
+**Commit:** on branch `docs/dashboard-journey`, pushed 2026-11-27 as a pull request (documents only).
+
+**What changed:** before building the dashboard's server, the founder clicked through a sketch of every step a newcomer takes on the dashboard: ten steps on the normal path, from opening it to proving a cut-off, and ten for when something goes wrong (a service down, a changed record, a sign-in that ran out, and so on). Each step now says what the person does, what the screen says, and what the server behind it must supply. That last part is the to-do list for the next build step.
+
+**Decisions the founder made:** an agent cut off in the last day is named in the top line, so a newcomer can say which agent was cut off within five seconds. Forged access passes are counted by the vault in its memory over the last hour and shown in grey (they are kept out of the evidence log so nobody can flood it). Clicking a refusal jumps to its proof. And the dashboard stays look-only: agents are registered in the terminal or by the customer's own code, so an agent's secret key is never handled by a web page.
+
+**Why it matters:** the server is now built to a journey the founder has already walked through, instead of the journey being fitted to whatever the server happens to provide. It also settles what Phase 8b's test with strangers will check on the dashboard.
+
+---
+
+## 2026-11-25 — The dashboard's three screens can now be worked out, and tested against a real record
+
+**Commits:** on branch `feat/dashboard-views` (Phase 8b, step 7), pushed 2026-11-25 as **pull request #161**.
+
+**What shipped:** the logic behind the dashboard's three screens ("Is anything wrong right now?", "Who may do what, and for whom?", "What happened, and can I prove it?"), without the page itself. Given what the services answer, it works out every sentence and every colour the page will show: "All clear", "billing-bot cut off 5 min ago by alice@company.com", "Refused in the last hour: 2 (normal, Custos doing its job)", "alice@company.com → billing-bot → helper-bot", "✓ Verified" or "✗ Tampered: entry #4 does not match its seal".
+
+**How it works, in plain words:** the dashboard checks the audit record with exactly the same code `custos audit-log` uses, now shared in one place, so the two can never disagree. To test it, we made four real, sealed audit records with throwaway test keys and a fixed clock: a clean one, one where an entry was changed afterwards, one where the newest entries were deleted, and one where an agent passed work to another. Every screen is checked against all four. Only real problems turn red (a service down, out-of-date revocation information, a record that does not check out). A refusal or a cut-off is the product working, so it stays grey. A name like `<script>` is always shown as text, never run. If a service can't be read, the screen says so; it never shows "nothing" in place of "couldn't check". Someone with no agents yet gets a four-step start screen instead of empty tables.
+
+**What is left:** the dashboard's back end, then the page and its look (the founder is asked about the look first). One gap found: some kinds of refusal, such as a forged pass, are never written to the audit record, so the screen can't count them yet. That needs a decision.
+
+**Why it matters:** this is the part of the dashboard that has to be right, because it decides whether someone glancing at the screen sees a real problem or a false alarm. It is now built and tested before any pixels are drawn.
+
+---
+
+## 2026-11-25 — The documentation website shows only what Custos is and how to run it
+
+**Commit:** on branch `docs/trim-site`, pushed 2026-11-25 as **pull request #160**.
+
+**What changed (founder's decision):** the docs site no longer explains how Custos is built inside. The eleven "Concepts" pages (the architecture and how each part works) and the Security section (the threat model and the known gaps) are gone from the site, and it no longer links to the internal design decisions or the build plan. What stays: what Custos is, how to install and run it, the walkthrough, the optional setups (company sign-in, certificates, federation, AWS keys, container images), troubleshooting, and the full reference for the commands, the developer library and the services. Security problems are still reported through `SECURITY.md`.
+
+**Why it matters:** the site is about to go public. Readers get what they need to use Custos, without the internal reasoning that is meant for the team. Everything removed is still in the repository's history and can come back after the dashboard is live.
+
+---
+
+## 2026-11-23 — Signing in to the dashboard with the company login is built
+
+**Commits:** `4a8db57`, `265b728`, `2f27217` and the docs commits on branch `feat/dashboard-sign-in` (Phase 8b, step 6). Pushed 2026-11-23 as **pull request #152**. The container-image checks (all 7) passed on the founder's machine before the push.
+
+**What shipped:** the identity service can now sign a person in for the dashboard through the company login (Keycloak locally, with test users `alice` and `bob`). `pnpm dev` now starts that company login together with the databases, so a newcomer still needs one command before `pnpm demo`; the demo sets the sign-in up and tells you to run `pnpm dev` if the company login isn't there. The container-image version of the stack runs its own company login too.
+
+**How it works, in plain words:** three locks, one after the other. First, after signing in, the person is sent back only to an address written on an approved list, matched letter for letter, so nobody can trick Custos into sending a signed-in person to a lookalike site. Second, the dashboard doesn't receive the key directly: it gets a one-time code that works once and expires after a minute, and swaps it for the key. Third, the key handed to the dashboard can only read. Even when an administrator signs in, the dashboard's key can't register, grant or revoke anything, so a stolen dashboard session can look but never change anything. Tests prove each lock, including that a dashboard key is refused by every "change" route.
+
+**What is left:** the dashboard's own sign-in pages, which are the next step. Until then, a dashboard sign-in in the demo ends on a "not found" page. The container-image checks are run by the lead before the pull request.
+
+**Why it matters:** the dashboard is the next big piece of the usability phase, and the rule is that it must be secure from day one. This is the part that makes that true.
+
+---
+
+## 2026-11-23 — The guides now show `custos status`
+
+**Commit:** on branch `docs/status-walkthrough`, pushed 2026-11-23 as **pull request #151**.
+
+**What changed:** the step-by-step walkthrough on the documentation site gains a ninth step, "Check one agent", with the real output of `custos status`. The `revoke` step now shows the line the command really prints (it suggests `custos status` to confirm the cut-off). The README's quick tour ends with `custos status`. A troubleshooting row about `custos help` not working is gone, because that bug is fixed.
+
+**Why it matters:** someone following the guide now sees the one command that answers "who is this agent, what may it do, is it cut off, and what has it done?", which is the question the usability phase is built around.
+
+---
+
+## 2026-11-21 — `custos status`: one command to check one agent
+
+**Commits:** on branch `feat/custos-status` (Phase 8b, step 5b), pushed 2026-11-21 as **pull request #150**.
+
+**What shipped:** a new command, `custos status <agent id>`. In one answer it tells an operator the agent's name and who registered it, which tools it may use and who allowed each, whether it has been cut off (when, by whom and why), and the last five things it did, each allowed or refused. It is the "check one agent" step in the walk-through (user-journey moment 7), and `custos revoke` now ends by suggesting it. Two smaller fixes: `custos` on its own now lists this as step 8, and `custos help <command>` works. The walk-through and the error messages told people to run it, but it used to fail.
+
+**How it works, in plain words:** the command asks the four Custos services, each with the operator's own key: identity ("who is this?"), the vault ("what may it use?"), the revocation service ("is it cut off?") and the audit log ("what did it do?"). The audit answer gets the same tamper check as `custos audit-log`, so the "recent actions" are proven, not just reported. If one service cannot be asked, or refuses because the key lacks the right read permission, that line says "could not check" and names the service and the permission the key needs. It never quietly says "no tools" or "not cut off" when it simply does not know. If the audit log has been tampered with, the command raises an alarm and shows none of it. Anything a service sends back is printed only if it is plain text, so a bad name cannot mess up the operator's terminal.
+
+**Why it matters:** an operator can now answer "is this agent safe, and what has it been doing?" with one command instead of three tools and a README. It is the CLI half of what the dashboard will show, and the next step, the dashboard, reads the same information in the same way.
+
+---
+
 ## 2026-11-18 — Custos gets a documentation website
 
 **Commits:** `159ec6e` (the site package, its tooling and ADR 0023), `15889c0` (the pages), plus this log entry, on branch `docs/site`, pushed 2026-11-18 as **pull request #149**.

@@ -19,12 +19,12 @@ Every command runs from the repository root.
 git clone https://github.com/KariraLakshya/Custos.git
 cd Custos
 pnpm install
-pnpm dev        # Postgres (port 5433) and Redis (6379) in Docker
+pnpm dev        # Postgres (port 5433), Redis (6379) and the company login (Keycloak, 8180) in Docker
 pnpm migrate    # create the database tables
 pnpm build
 ```
 
-`pnpm dev` starts only the databases.
+`pnpm dev` starts the databases and Keycloak (profile `sso`), which stands in for a company's sign-in. `pnpm demo` signs in through it (users `alice` / `alice-dev-password`, and `bob`, who is in no group) and refuses to start until it answers; Keycloak takes a minute on its first start. The services in this guide don't use it unless you add the settings in [optional-setups.md](./optional-setups.md#optional-administrators-sign-in-with-a-company-account-sso).
 
 Then create your local keys. Custos only accepts admin actions (registering, granting, revoking, storing tool passwords) from someone holding an **operator key**, and its services only accept each other's calls with a **service key**:
 
@@ -236,6 +236,22 @@ custos use mock-database query --input '{"table":"customers"}'
 # Code: AGENT_REVOKED
 ```
 
+**Check the agent.** `custos status` answers "who is this, what may it do, is it cut off, and what did it do lately" in one go:
+
+```bash
+custos status <id>
+# unnamed (did:web:localhost%3A4001:agents:3f2b8c1e…) (id <id>)
+#   Registered … by dev-operator.
+#   May use:
+#     mock-database, granted … by dev-operator
+#   Cut off: yes, at … by dev-operator.
+#   Reason: compromised
+#   Recent actions, newest first (the audit log verified):
+#   …
+```
+
+An agent registered with `--name billing-bot` shows that name instead. It reads the identity service, the vault, the revocation service and the audit log with your operator key, which needs the four read scopes (`pnpm demo`'s key has them). Anything it could not read is shown as "could not check", never as "no tools" or "not cut off", and the command then exits 1. The recent actions come from the same checked audit log as `custos audit-log` below; if that log fails its check, `status` says so and shows none of it. `--json` gives the same answer for scripts. After a restart with a new audit key, `status` shows the recent actions as "not checked" until you accept the key once, as described for `audit-log` below (it takes the same `--accept-key`).
+
 **Pull the audit trail.** Every attempt above, allowed or refused, was recorded. The audit log is a ledger: each entry is linked to the one before it, and every 10 seconds the newest entry is sealed with the audit service's key (ADR 0017). The CLI checks the whole chain against that seal, and against the newest seal it remembered from its last check (in `~/.custos/audit-seal.json`), and exits non-zero if anything was edited, removed or rewritten:
 
 ```bash
@@ -320,7 +336,7 @@ pnpm images:build   # build the images: four services, the dashboard, and a tool
 pnpm images:up      # write dev secrets, migrate, create keys, start everything, store the stand-in tools
 ```
 
-When it finishes, the services are on the usual ports and the dashboard is at http://localhost:4005. `mock-database` and `mock-slack` are already in the vault. Do step 4 in a shell inside the tools container, where the operator key and the seal server's read-only user are already set and `custos` is on the path (skip the alias). The files `register` writes stay in that container and go when it is removed:
+When it finishes, the services are on the usual ports, the dashboard is at http://localhost:4005, and the stack's own company login (Keycloak, same throwaway users) is at http://localhost:8280. `mock-database` and `mock-slack` are already in the vault. Do step 4 in a shell inside the tools container, where the operator key and the seal server's read-only user are already set and `custos` is on the path (skip the alias). The files `register` writes stay in that container and go when it is removed:
 
 ```bash
 docker compose --env-file infra/docker/images.env -f infra/docker/docker-compose.yml --profile images exec tools bash
