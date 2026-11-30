@@ -39,12 +39,22 @@ export interface Sessions<T> {
   takePending(pendingId: string): string | null;
   pendingFull(): boolean;
   sessionsFull(): boolean;
-  /** A random session id for the session cookie; null when the cap is reached. */
-  create(session: Session<T>): string | null;
+  /**
+   * Holds one session place, synchronously, before a key is released, so a
+   * key identity mints is never thrown away for want of room. Null when full.
+   */
+  reserve(): Reservation | null;
+  /** Turns a reservation into a session: its random id for the session cookie. */
+  create(session: Session<T>, reservation: Reservation): string;
   /** The session, or undefined once its key has expired (it is then ended). */
   get(sessionId: string): Session<T> | undefined;
   end(sessionId: string): void;
   readonly size: number;
+}
+
+export interface Reservation {
+  /** Gives the place back; does nothing once used or released. */
+  release(): void;
 }
 
 const ID = /^[A-Za-z0-9_-]{43}$/;
@@ -62,6 +72,7 @@ export function createSessions<T>(options: {
   const pendingTtlMs = options.pendingTtlMs ?? PENDING_TTL_MS;
   const pending = new Map<string, { readonly loginId: string; readonly expiresAt: number }>();
   const sessions = new Map<string, Session<T>>();
+  const reservations = new Set<Reservation>();
   const now = () => options.clock.now().getTime();
 
   function sweep(): void {
@@ -91,11 +102,17 @@ export function createSessions<T>(options: {
     },
     sessionsFull() {
       sweep();
-      return sessions.size >= maxSessions;
+      return sessions.size + reservations.size >= maxSessions;
     },
-    create(session) {
+    reserve() {
       sweep();
-      if (sessions.size >= maxSessions) return null;
+      if (sessions.size + reservations.size >= maxSessions) return null;
+      const reservation: Reservation = { release: () => reservations.delete(reservation) };
+      reservations.add(reservation);
+      return reservation;
+    },
+    create(session, reservation) {
+      if (!reservations.delete(reservation)) throw new Error("create needs a held reservation");
       const id = randomId();
       sessions.set(id, session);
       return id;

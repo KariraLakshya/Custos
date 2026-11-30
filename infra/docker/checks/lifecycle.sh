@@ -154,7 +154,7 @@ const kc = () => [...jar].map(([k, v]) => k + "=" + v).join("; ");
 const out = await fetch(D + "/api/now");
 if (out.status !== 401) fail("signed out, /api/now answered " + out.status);
 ok("signed out, /api/now is 401");
-const start = await fetch(D + "/login", { redirect: "manual" });
+const start = await fetch(D + "/login", { method: "POST", headers: { origin: D, "content-type": "application/x-www-form-urlencoded" }, body: "", redirect: "manual" });
 const pending = cookie(start, "custos_pending");
 if (start.status !== 303 || !pending) fail("/login answered " + start.status);
 const form = await fetch(start.headers.get("location"), { redirect: "manual" });

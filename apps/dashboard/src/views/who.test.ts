@@ -12,6 +12,7 @@ async function inputFor(fixture: Fixture, overrides: Partial<WhoInput> = {}): Pr
     grants: ok(fixture.policies),
     revocations: ok(fixture.revocations),
     ledger: ok(await checkLedger(fixture)),
+    sealKeyConfigured: true,
     ...overrides,
   };
 }
@@ -90,7 +91,10 @@ describe("Who can do what, against the recorded fixtures", () => {
     expect(rows({ ...delegatedInput, search: "  HELPER " }).map((r) => r.agent)).toEqual([
       "helper-bot",
     ]);
-    const none = whoView({ ...delegatedInput, search: "nobody" });
+    const none = whoView({
+      ...delegatedInput,
+      search: "nobody",
+    });
     if (none.table.state !== "ok") throw new Error("expected rows");
     expect(none.table.data.empty).toBe("No agent has that name.");
   });
@@ -107,7 +111,10 @@ describe("Who can do what, each source alone", () => {
 
   it("a group without agents:read sees that, never an empty table", () => {
     expect(
-      whoView({ ...delegatedInput, agents: { state: "forbidden", service: "identity" } }).table,
+      whoView({
+        ...delegatedInput,
+        agents: { state: "forbidden", service: "identity" },
+      }).table,
     ).toEqual({
       state: "forbidden",
       text: "Your group cannot see agents. Ask whoever runs Custos.",
@@ -156,7 +163,10 @@ describe("Who can do what, each source alone", () => {
 
   it("the identity service not answering: the table names it", () => {
     expect(
-      whoView({ ...delegatedInput, agents: { state: "failed", service: "identity" } }).table,
+      whoView({
+        ...delegatedInput,
+        agents: { state: "failed", service: "identity" },
+      }).table,
     ).toEqual({
       state: "unreadable",
       tone: "red",
@@ -166,6 +176,7 @@ describe("Who can do what, each source alone", () => {
 
   it("loading: Checking…", () => {
     const view = whoView({
+      sealKeyConfigured: true,
       agents: { state: "loading" },
       grants: { state: "loading" },
       revocations: { state: "loading" },
@@ -182,7 +193,10 @@ describe("Who can do what, each source alone", () => {
   });
 
   it("no agents: an empty table says so (the first-visit screen is shown instead)", () => {
-    const view = whoView({ ...delegatedInput, agents: ok({ agents: [] }) });
+    const view = whoView({
+      ...delegatedInput,
+      agents: ok({ agents: [] }),
+    });
     if (view.table.state !== "ok") throw new Error("expected rows");
     expect(view.table.data.empty).toBe("No agents yet.");
   });

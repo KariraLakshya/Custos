@@ -28,7 +28,13 @@ export type Source<T> =
       readonly lastGood?: { readonly data: T; readonly readAt: string };
     }
   /** The signed-in person's group lacks the read scope. */
-  | { readonly state: "forbidden"; readonly service: ServiceName };
+  | { readonly state: "forbidden"; readonly service: ServiceName }
+  /**
+   * The service refused the session's key (`401`): revoked, expired at the
+   * service, or the services' per-address lockout. Not an outage, so grey
+   * words, not red; never shown as "All clear" either.
+   */
+  | { readonly state: "refused"; readonly service: ServiceName };
 
 /** `GET /agents` (identity), one or more pages joined. */
 export interface AgentsAnswer {
@@ -230,7 +236,8 @@ export type Panel<T> =
       readonly text: Escaped;
       readonly asOf?: { readonly time: Escaped; readonly data: T };
     }
-  | { readonly state: "forbidden"; readonly text: Escaped };
+  /** Grey. `signInAgain` when the cause is the session's key, not the group. */
+  | { readonly state: "forbidden"; readonly text: Escaped; readonly signInAgain?: true };
 
 export const CHECKING = escapeHtml("Checking…");
 
@@ -239,6 +246,13 @@ export function forbidden(what: string): Panel<never> {
     state: "forbidden",
     text: escapeHtml(`Your group cannot see ${what}. Ask whoever runs Custos.`),
   };
+}
+
+/** The words for a key a service refused (see `Source`'s "refused"). */
+export const REFUSED_KEY = "Custos refused your sign-in key. Sign in again.";
+
+export function refusedKey(): Panel<never> {
+  return { state: "forbidden", text: escapeHtml(REFUSED_KEY), signInAgain: true };
 }
 
 export function unreadable<T>(
@@ -270,6 +284,8 @@ export function panelOf<A, T>(
       return { state: "loading", text: CHECKING };
     case "forbidden":
       return forbidden(what);
+    case "refused":
+      return refusedKey();
     case "failed": {
       const last = source.lastGood === undefined ? undefined : build(source.lastGood.data);
       return unreadable(

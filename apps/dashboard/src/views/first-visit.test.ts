@@ -11,6 +11,7 @@ const empty = ok({ agents: [] });
 
 const base: StartInput = {
   person: "alice@company.com",
+  sealKeyConfigured: true,
   agents: empty,
   grants: ok({ grants: [] }),
   revocations: ok({ tombstones: [] }),
@@ -46,21 +47,36 @@ describe("first visit", () => {
   });
 
   it("a refused agent read shows that state, never 'no agents'", () => {
-    expect(startView({ ...base, agents: { state: "forbidden", service: "identity" } })).toEqual({
+    expect(
+      startView({
+        ...base,
+        agents: { state: "forbidden", service: "identity" },
+      }),
+    ).toEqual({
       screen: "blocked",
       panel: { state: "forbidden", text: "Your group cannot see agents. Ask whoever runs Custos." },
     });
   });
 
   it("a failed agent read shows the service not answering, never 'no agents'", () => {
-    expect(startView({ ...base, agents: { state: "failed", service: "identity" } })).toEqual({
+    expect(
+      startView({
+        ...base,
+        agents: { state: "failed", service: "identity" },
+      }),
+    ).toEqual({
       screen: "blocked",
       panel: { state: "unreadable", tone: "red", text: "The identity service is not answering." },
     });
   });
 
   it("loading shows Checking…", () => {
-    expect(startView({ ...base, agents: { state: "loading" } })).toEqual({
+    expect(
+      startView({
+        ...base,
+        agents: { state: "loading" },
+      }),
+    ).toEqual({
       screen: "blocked",
       panel: { state: "loading", text: "Checking…" },
     });
@@ -89,7 +105,13 @@ describe("first visit", () => {
   });
 
   it("a dismissed checklist stays gone", () => {
-    expect(startView({ ...base, agents: ok(clean.agents), dismissed: true })).toEqual({
+    expect(
+      startView({
+        ...base,
+        agents: ok(clean.agents),
+        dismissed: true,
+      }),
+    ).toEqual({
       screen: "views",
       strip: undefined,
     });
@@ -104,6 +126,7 @@ describe("first visit", () => {
     } as const;
     const views = [
       nowView({
+        sealKeyConfigured: true,
         now: new Date(clean.now),
         health,
         freshness: ok({ checkedAt: clean.now, stale: false }),
@@ -113,12 +136,17 @@ describe("first visit", () => {
         forged: ok({ lastHour: 0, countingSince: clean.now }),
       }),
       whoView({
+        sealKeyConfigured: true,
         agents: empty,
         grants: base.grants,
         revocations: base.revocations,
         ledger: base.ledger,
       }),
-      proofView({ ledger: base.ledger, agents: empty }),
+      proofView({
+        sealKeyConfigured: true,
+        ledger: base.ledger,
+        agents: empty,
+      }),
     ];
     for (const view of views) {
       expect(JSON.stringify(view)).not.toMatch(/EXAMPLE|example-bot/);

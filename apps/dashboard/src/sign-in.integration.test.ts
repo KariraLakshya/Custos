@@ -193,13 +193,22 @@ afterAll(async () => {
   // once took longer than the default 30 s hook timeout.
 }, 90_000);
 
+/** The page's Sign in button: a same-origin form POST. */
+const pressSignIn = () =>
+  fetch(`${DASHBOARD}/login`, {
+    method: "POST",
+    headers: { origin: DASHBOARD, "content-type": "application/x-www-form-urlencoded" },
+    body: "",
+    redirect: "manual",
+  });
+
 const cookiesOf = (response: Response) => response.headers.getSetCookie();
 const pairOf = (cookies: string[], name: string) =>
   cookies.find((c) => c.startsWith(`${name}=`) && !c.startsWith(`${name}=;`))?.split(";")[0];
 
 /** A person signs in through the browser: the dashboard, the company login, identity, back. */
 async function signIn(groups: string[]): Promise<{ session?: string; done: Response }> {
-  const login = await fetch(`${DASHBOARD}/login`, { redirect: "manual" });
+  const login = await pressSignIn();
   expect(login.status).toBe(303);
   const pending = pairOf(cookiesOf(login), PENDING_COOKIE)!;
   expect(pending).toBeDefined();
@@ -313,7 +322,7 @@ describe("the dashboard against the real services", () => {
   });
 
   it("a code brought back to a browser without the pending cookie releases nothing", async () => {
-    const login = await fetch(`${DASHBOARD}/login`, { redirect: "manual" });
+    const login = await pressSignIn();
     const authorization = new URL(login.headers.get("location")!);
     const now = Math.floor(Date.now() / 1000);
     oidc.respondWith({

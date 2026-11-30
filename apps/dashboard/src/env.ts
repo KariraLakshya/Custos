@@ -9,7 +9,13 @@ const originSchema = z
   .string()
   .url()
   .refine((value) => {
-    const url = new URL(value);
+    // Zod runs this even after `.url()` failed: never let `new URL` throw here.
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return false;
+    }
     return (
       (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK.has(url.hostname))) &&
       url.username === "" &&
@@ -83,6 +89,12 @@ export interface DashboardConfig {
   readonly returnTo: string;
   /** The `Host` header the dashboard answers to. */
   readonly publicHost: string;
+  /**
+   * Loopback spellings of the default address (`127.0.0.1:<PORT>`,
+   * `[::1]:<PORT>`), redirected to `publicOrigin` so old bookmarks work.
+   * Empty when `DASHBOARD_PUBLIC_URL` is set: then only its host is accepted.
+   */
+  readonly loopbackAliases: readonly string[];
   readonly secureCookies: boolean;
   readonly services: {
     readonly identity: string;
@@ -105,6 +117,8 @@ export function dashboardConfig(env: Env): DashboardConfig {
     publicOrigin,
     returnTo: `${publicOrigin}/login/done`,
     publicHost: url.host,
+    loopbackAliases:
+      env.DASHBOARD_PUBLIC_URL === undefined ? [`127.0.0.1:${env.PORT}`, `[::1]:${env.PORT}`] : [],
     secureCookies: url.protocol === "https:",
     services: {
       identity: env.DASHBOARD_IDENTITY_URL,

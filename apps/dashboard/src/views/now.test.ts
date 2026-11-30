@@ -27,6 +27,7 @@ async function inputFor(fixture: Fixture, overrides: Partial<NowInput> = {}): Pr
     revocations: ok(fixture.revocations),
     ledger: ok(await checkLedger(fixture)),
     forged: ok({ lastHour: 0, countingSince: "2026-11-20T12:00:00.000Z" }),
+    sealKeyConfigured: true,
     ...overrides,
   };
 }
@@ -239,7 +240,10 @@ describe("grey versus red", () => {
   });
 
   it("a stale list with no time given is still red", () => {
-    const view = nowView({ ...cleanInput, freshness: ok({ checkedAt: "soon", stale: true }) });
+    const view = nowView({
+      ...cleanInput,
+      freshness: ok({ checkedAt: "soon", stale: true }),
+    });
     expect(view.headline.problems[0]!.text).toBe(
       "The vault&#39;s list of cut-off agents is out of date, so it is refusing every call.",
     );
@@ -265,7 +269,10 @@ describe("grey versus red", () => {
 
 describe("each source failing alone", () => {
   it("a service down is red, names the service and its next step", () => {
-    const view = nowView({ ...cleanInput, health: { ...ALL_UP, revocation: "down" } });
+    const view = nowView({
+      ...cleanInput,
+      health: { ...ALL_UP, revocation: "down" },
+    });
     expect(view.headline.problems).toEqual([
       {
         text: "The revocation service is not answering.",
@@ -306,7 +313,10 @@ describe("each source failing alone", () => {
       service: "revocation",
       lastGood: { data: clean.revocations, readAt: "2026-11-20T14:02:00.000Z" },
     };
-    const view = nowView({ ...cleanInput, revocations: failed });
+    const view = nowView({
+      ...cleanInput,
+      revocations: failed,
+    });
     expect(view.headline.tone).toBe("red");
     expect(view.cutOff.state).toBe("unreadable");
     if (view.cutOff.state !== "unreadable") throw new Error("expected unreadable");
@@ -327,7 +337,10 @@ describe("each source failing alone", () => {
 
   it("a revocation list with an entry that cannot be read is unreadable, not empty", () => {
     for (const tombstones of [["not base64 json"], [42], [tombstone({ agentDid: BILLING })]]) {
-      const view = nowView({ ...cleanInput, revocations: ok({ tombstones }) });
+      const view = nowView({
+        ...cleanInput,
+        revocations: ok({ tombstones }),
+      });
       expect(view.cutOff).toEqual({
         state: "unreadable",
         tone: "red",
@@ -337,7 +350,10 @@ describe("each source failing alone", () => {
   });
 
   it("the identity service down: red, and agents fall back to unnamed", () => {
-    const view = nowView({ ...cleanInput, agents: { state: "failed", service: "identity" } });
+    const view = nowView({
+      ...cleanInput,
+      agents: { state: "failed", service: "identity" },
+    });
     expect(view.headline.problems.map((p) => p.text)).toEqual([
       "The identity service is not answering.",
     ]);
@@ -346,7 +362,10 @@ describe("each source failing alone", () => {
   });
 
   it("freshness not readable: the vault is red", () => {
-    const view = nowView({ ...cleanInput, freshness: { state: "failed", service: "vault" } });
+    const view = nowView({
+      ...cleanInput,
+      freshness: { state: "failed", service: "vault" },
+    });
     expect(view.headline.problems.map((p) => p.text)).toEqual([
       "The vault service is not answering.",
     ]);
@@ -388,7 +407,10 @@ describe("a missing scope and loading", () => {
         }),
       },
     ]) {
-      const view = nowView({ ...cleanInput, ...overrides });
+      const view = nowView({
+        ...cleanInput,
+        ...overrides,
+      });
       expect(view.headline.tone).toBe("grey");
       expect(view.headline.text).not.toContain("All clear");
     }
@@ -405,6 +427,7 @@ describe("a missing scope and loading", () => {
 
   it("loading: Checking… in place of the headline and panels, never empty tables", () => {
     const view = nowView({
+      sealKeyConfigured: true,
       now: new Date(clean.now),
       health: { identity: "unknown", vault: "unknown", revocation: "unknown", audit: "unknown" },
       freshness: { state: "loading" },
@@ -433,7 +456,10 @@ describe("a missing scope and loading", () => {
   });
 
   it("All clear without a readable freshness time says only what it knows", () => {
-    const view = nowView({ ...cleanInput, freshness: ok({ checkedAt: "x", stale: false }) });
+    const view = nowView({
+      ...cleanInput,
+      freshness: ok({ checkedAt: "x", stale: false }),
+    });
     expect(view.headline.detail).toBe("Every service answering");
   });
 });
@@ -456,13 +482,21 @@ describe("the time windows, at their edges", () => {
   });
 
   it("a refusal a little ahead of this clock counts as just now", () => {
-    const view = nowView({ ...cleanInput, now, ledger: verifiedWith([refusal(before(-2000))]) });
+    const view = nowView({
+      ...cleanInput,
+      now,
+      ledger: verifiedWith([refusal(before(-2000))]),
+    });
     if (view.refusals.state !== "ok") throw new Error("expected refusals");
     expect(view.refusals.data.count).toBe(1);
   });
 
   it("a refusal with an unreadable time is not counted as recent", () => {
-    const view = nowView({ ...cleanInput, now, ledger: verifiedWith([refusal("yesterday")]) });
+    const view = nowView({
+      ...cleanInput,
+      now,
+      ledger: verifiedWith([refusal("yesterday")]),
+    });
     if (view.refusals.state !== "ok") throw new Error("expected refusals");
     expect(view.refusals.data.count).toBe(0);
   });
@@ -557,7 +591,10 @@ describe("escaping", () => {
 
   it("a <script> agent name shows as unnamed, and nothing in the view holds a raw <", () => {
     const agents = ok({ agents: [{ did: BILLING, name: "<script>alert(1)</script>" }] });
-    const view = nowView({ ...cleanInput, agents });
+    const view = nowView({
+      ...cleanInput,
+      agents,
+    });
     if (view.cutOff.state !== "ok") throw new Error("expected ok");
     expect(view.cutOff.data.items[0]!.agent).toBe("unnamed · …a1b2");
     expect(JSON.stringify(view)).not.toMatch(/<|>/);
@@ -573,7 +610,10 @@ describe("escaping", () => {
       policy: { rule: "control-plane-scope:agents:revoke", decision: "allow" },
       recordedAt: "2026-11-20T14:05:00.000Z",
     };
-    const view = nowView({ ...cleanInput, ledger: verifiedWith([revoke]) });
+    const view = nowView({
+      ...cleanInput,
+      ledger: verifiedWith([revoke]),
+    });
     if (view.cutOff.state !== "ok") throw new Error("expected ok");
     expect(view.cutOff.data.items[0]!.text).toBe("cut off 5 min ago by &lt;b&gt;mallory&lt;/b&gt;");
   });
@@ -617,7 +657,10 @@ describe("Now, journey review 2026-11-27 (step 8b)", () => {
   });
 
   it("a cut-off with no checked audit record names nobody", () => {
-    const view = nowView({ ...cleanInput, ledger: { state: "forbidden", service: "audit" } });
+    const view = nowView({
+      ...cleanInput,
+      ledger: { state: "forbidden", service: "audit" },
+    });
     expect(view.headline.cutOff).toBe("billing-bot was cut off 5 min ago");
   });
 
@@ -652,7 +695,12 @@ describe("Now, journey review 2026-11-27 (step 8b)", () => {
 
   it("no line for none, or while loading", () => {
     expect(nowView(cleanInput).forged).toBeUndefined();
-    expect(nowView({ ...cleanInput, forged: { state: "loading" } }).forged).toBeUndefined();
+    expect(
+      nowView({
+        ...cleanInput,
+        forged: { state: "loading" },
+      }).forged,
+    ).toBeUndefined();
   });
 
   it("an unreadable count is words, not a number", () => {
@@ -664,7 +712,10 @@ describe("Now, journey review 2026-11-27 (step 8b)", () => {
   });
 
   it("a vault that does not answer for the count is red through services; the line stays grey", () => {
-    const view = nowView({ ...cleanInput, forged: { state: "failed", service: "vault" } });
+    const view = nowView({
+      ...cleanInput,
+      forged: { state: "failed", service: "vault" },
+    });
     expect(view.forged).toEqual({
       tone: "grey",
       text: "Forged or broken passes cannot be counted right now.",
@@ -700,9 +751,15 @@ describe("Now, journey review 2026-11-27 (step 8b)", () => {
   });
 
   it("a revocation list not checked yet is said in words", () => {
-    const fresh = nowView({ ...cleanInput, freshness: ok({ checkedAt: null, stale: false }) });
+    const fresh = nowView({
+      ...cleanInput,
+      freshness: ok({ checkedAt: null, stale: false }),
+    });
     expect(fresh.headline.detail).toBe("Every service answering · revocation list not checked yet");
-    const stale = nowView({ ...cleanInput, freshness: ok({ checkedAt: null, stale: true }) });
+    const stale = nowView({
+      ...cleanInput,
+      freshness: ok({ checkedAt: null, stale: true }),
+    });
     expect(stale.headline.problems[0]!.text).toBe(
       "The vault&#39;s list of cut-off agents is out of date (not checked yet), so it is refusing every call.",
     );
@@ -742,8 +799,41 @@ describe("Now, journey review 2026-11-27 (step 8b)", () => {
       policy: { rule: "control-plane-scope:policies:write", decision: "deny" },
       recordedAt: minutesAgo(1),
     };
-    const view = nowView({ ...cleanInput, ledger: verifiedWith([control]) });
+    const view = nowView({
+      ...cleanInput,
+      ledger: verifiedWith([control]),
+    });
     if (view.refusals.state !== "ok") throw new Error("expected refusals");
     expect(view.refusals.data.items[0]!.ref).toBeUndefined();
+  });
+});
+
+describe("a key a service refused (review fix, step 8b)", () => {
+  it("is grey words asking to sign in again: never red, never All clear, no service marked down", () => {
+    for (const overrides of [
+      { agents: { state: "refused", service: "identity" } as const },
+      { ledger: { state: "refused", service: "audit" } as const },
+      { forged: { state: "refused", service: "vault" } as const },
+    ]) {
+      const view = nowView({ ...cleanInput, ...overrides });
+      expect(view.headline.tone).toBe("grey");
+      expect(view.headline.text).toBe("Custos refused your sign-in key. Sign in again.");
+      expect(view.services.every((s) => s.tone === "grey")).toBe(true);
+    }
+    const view = nowView({ ...cleanInput, ledger: { state: "refused", service: "audit" } });
+    expect(view.refusals).toEqual({
+      state: "forbidden",
+      text: "Custos refused your sign-in key. Sign in again.",
+      signInAgain: true,
+    });
+  });
+
+  it("a real outage still outranks it: red", () => {
+    const view = nowView({
+      ...cleanInput,
+      agents: { state: "refused", service: "identity" },
+      health: { ...ALL_UP, vault: "down" },
+    });
+    expect(view.headline.tone).toBe("red");
   });
 });

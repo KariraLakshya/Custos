@@ -11,6 +11,7 @@ const BILLING = "did:web:localhost%3A4001:agents:6f1d2c3b-0000-4000-8000-0000000
 async function proofOf(name: Parameters<typeof loadFixture>[0], agentDid?: string) {
   const fixture = loadFixture(name);
   return proofView({
+    sealKeyConfigured: true,
     ledger: ok(await checkLedger(fixture)),
     agents: ok(fixture.agents),
     ...(agentDid === undefined ? {} : { agentDid }),
@@ -124,6 +125,7 @@ describe("Proof, against the recorded fixtures", () => {
     const otherKey = delegated.didDocuments.identity.verificationMethod[0]!.publicKeyMultibase;
     const sealKey = clean.didDocuments.audit.verificationMethod[0]!.publicKeyMultibase;
     const view = proofView({
+      sealKeyConfigured: true,
       ledger: ok(await checkLedger(clean, { trustedKey: otherKey })),
       agents: ok(clean.agents),
     });
@@ -144,6 +146,7 @@ describe("Proof, against the recorded fixtures", () => {
         ok: false,
         error: { code: "SEAL_KEY_NOT_ACCEPTED", key: "z6MkSeen", configured: false },
       }),
+      true,
     );
     expect(verdict).toEqual({
       kind: "needs-a-person",
@@ -155,6 +158,7 @@ describe("Proof, against the recorded fixtures", () => {
     });
     const changed = ledgerVerdict(
       ok({ ok: false, error: { code: "SEAL_KEY_NOT_ACCEPTED", key: "z6MkNew", configured: true } }),
+      true,
     );
     expect(changed.kind).toBe("needs-a-person");
     if (changed.kind !== "needs-a-person") throw new Error("expected needs-a-person");
@@ -164,6 +168,7 @@ describe("Proof, against the recorded fixtures", () => {
   it("a seal key that is not plain text is not shown", () => {
     const verdict = ledgerVerdict(
       ok({ ok: false, error: { code: "SEAL_KEY_NOT_ACCEPTED", key: "<b>\n", configured: true } }),
+      true,
     );
     if (verdict.kind !== "needs-a-person") throw new Error("expected needs-a-person");
     expect(verdict.key).toBe("(a key that cannot be shown)");
@@ -172,6 +177,7 @@ describe("Proof, against the recorded fixtures", () => {
   it("a log whose hand-offs cannot be checked is not shown as verified", () => {
     const verdict = ledgerVerdict(
       ok({ ok: false, error: { code: "DELEGATION_UNCHECKABLE", reason: "x" } }),
+      true,
     );
     expect(verdict.kind).toBe("cannot-check");
   });
@@ -179,13 +185,18 @@ describe("Proof, against the recorded fixtures", () => {
 
 describe("Proof, every state", () => {
   it("loading says Checking…, never an empty list", () => {
-    const view = proofView({ ledger: { state: "loading" }, agents: { state: "loading" } });
+    const view = proofView({
+      sealKeyConfigured: true,
+      ledger: { state: "loading" },
+      agents: { state: "loading" },
+    });
     expect(view.result.headline).toBe("Checking…");
     expect(view.entries).toEqual({ state: "loading", text: "Checking…" });
   });
 
   it("the audit service not answering: red, Cannot check right now", () => {
     const view = proofView({
+      sealKeyConfigured: true,
       ledger: { state: "failed", service: "audit" },
       agents: ok(clean.agents),
     });
@@ -197,9 +208,13 @@ describe("Proof, every state", () => {
   it("a group without audit:read is told so, not shown an empty log", () => {
     for (const ledger of [
       { state: "forbidden", service: "audit" } as const,
-      ok<LedgerCheck>({ ok: false, error: { code: "BAD_RESPONSE", reason: "x", status: 401 } }),
+      ok<LedgerCheck>({ ok: false, error: { code: "BAD_RESPONSE", reason: "x", status: 403 } }),
     ]) {
-      const view = proofView({ ledger, agents: ok(clean.agents) });
+      const view = proofView({
+        sealKeyConfigured: true,
+        ledger,
+        agents: ok(clean.agents),
+      });
       expect(view.result.headline).toBe("Your group cannot see the audit record.");
       expect(view.entries).toEqual({
         state: "forbidden",
@@ -209,7 +224,11 @@ describe("Proof, every state", () => {
   });
 
   it("an empty log says when the first entry appears", () => {
-    const view = proofView({ ledger: verifiedWith([]), agents: ok({ agents: [] }) });
+    const view = proofView({
+      sealKeyConfigured: true,
+      ledger: verifiedWith([]),
+      agents: ok({ agents: [] }),
+    });
     expect(view.result.lines[0]).toBe("0 entries · none changed since they were sealed");
     expect(view.result.lines[1]).toBe("not sealed yet");
     if (view.entries.state !== "ok") throw new Error("expected entries");
@@ -227,7 +246,11 @@ describe("Proof, every state", () => {
       policy: { rule: "scoped-token", decision: "allow" },
       recordedAt: "2026-11-20T14:00:00.000Z",
     };
-    const view = proofView({ ledger: verifiedWith([record]), agents: { state: "loading" } });
+    const view = proofView({
+      sealKeyConfigured: true,
+      ledger: verifiedWith([record]),
+      agents: { state: "loading" },
+    });
     expect(view.result.lines[0]).toBe("1 entry · none changed since they were sealed");
   });
 });
@@ -245,7 +268,11 @@ describe("Proof escapes what came over the network", () => {
   };
 
   it("a <script> operator name and reason are shown as text", () => {
-    const view = proofView({ ledger: verifiedWith([evil]), agents: ok(clean.agents) });
+    const view = proofView({
+      sealKeyConfigured: true,
+      ledger: verifiedWith([evil]),
+      agents: ok(clean.agents),
+    });
     if (view.entries.state !== "ok") throw new Error("expected entries");
     const sentence = view.entries.data.items[0]!.sentence;
     expect(sentence).toBe(
@@ -256,7 +283,11 @@ describe("Proof escapes what came over the network", () => {
 
   it("a <script> agent name is never shown: the agent reads as unnamed", () => {
     const agents = { agents: [{ did: BILLING, name: "<script>x</script>" }] };
-    const view = proofView({ ledger: verifiedWith([evil]), agents: ok(agents) });
+    const view = proofView({
+      sealKeyConfigured: true,
+      ledger: verifiedWith([evil]),
+      agents: ok(agents),
+    });
     expect(view.filter[0]!.label).toBe("unnamed · …a1b2");
   });
 
@@ -265,7 +296,11 @@ describe("Proof escapes what came over the network", () => {
       ...evil,
       reason: `a${String.fromCodePoint(0x202e)}b${String.fromCodePoint(0x85)}`,
     };
-    const view = proofView({ ledger: verifiedWith([sneaky]), agents: ok(clean.agents) });
+    const view = proofView({
+      sealKeyConfigured: true,
+      ledger: verifiedWith([sneaky]),
+      agents: ok(clean.agents),
+    });
     if (view.entries.state !== "ok") throw new Error("expected entries");
     const raw = view.entries.data.items[0]!.raw;
     expect(raw).toContain("a\\u202eb\\u0085");
@@ -299,15 +334,61 @@ describe("ledgerVerdict puts every failure in one of the three kinds", () => {
   ];
 
   it.each(cases)("%j is %s", (check, kind) => {
-    expect(ledgerVerdict(ok(check)).kind).toBe(kind);
+    expect(ledgerVerdict(ok(check), true).kind).toBe(kind);
   });
 
   it("every tampered or cannot-check verdict is red on Proof", () => {
     for (const [check, kind] of cases) {
       if (kind === "forbidden") continue;
-      expect(proofView({ ledger: ok(check), agents: { state: "loading" } }).result.tone).toBe(
-        "red",
-      );
+      expect(
+        proofView({
+          sealKeyConfigured: true,
+          ledger: ok(check),
+          agents: { state: "loading" },
+        }).result.tone,
+      ).toBe("red");
+    }
+  });
+});
+
+describe("review fixes (step 8b)", () => {
+  const raw = ok<LedgerCheck>({
+    ok: false,
+    error: { code: "SEAL_INVALID", error: { code: "UNTRUSTED_KEY", key: "z6MkRaw" } },
+  });
+
+  it("a seal under a key the dashboard does not accept: the words follow the real setting", () => {
+    const configured = ledgerVerdict(raw, true);
+    const unset = ledgerVerdict(raw, false);
+    if (configured.kind !== "needs-a-person" || unset.kind !== "needs-a-person") {
+      throw new Error("expected needs-a-person");
+    }
+    expect(configured.meaning).toBe(
+      "The audit record is sealed with a key the dashboard was not told to accept: z6MkRaw. It may be a planned key change, or not.",
+    );
+    expect(unset.meaning).toBe(
+      "The dashboard has not been given a seal key to accept, so it cannot say whether the audit record was changed. The record's seal key is z6MkRaw.",
+    );
+  });
+
+  it("a key the audit service refused is grey words asking to sign in again, not red", () => {
+    for (const ledger of [
+      { state: "refused", service: "audit" } as const,
+      ok<LedgerCheck>({ ok: false, error: { code: "BAD_RESPONSE", reason: "x", status: 401 } }),
+    ]) {
+      expect(ledgerVerdict(ledger, true)).toEqual({ kind: "refused" });
+      const view = proofView({ ledger, agents: ok(clean.agents), sealKeyConfigured: true });
+      expect(view.result).toEqual({
+        tone: "grey",
+        icon: "",
+        headline: "Custos refused your sign-in key. Sign in again.",
+        lines: [],
+      });
+      expect(view.entries).toEqual({
+        state: "forbidden",
+        text: "Custos refused your sign-in key. Sign in again.",
+        signInAgain: true,
+      });
     }
   });
 });

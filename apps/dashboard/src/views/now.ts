@@ -10,6 +10,8 @@ import {
   isoTime,
   labeller,
   panelOf,
+  REFUSED_KEY,
+  refusedKey,
   SERVICES,
   within,
   type AgentsAnswer,
@@ -109,6 +111,8 @@ export interface NowInput {
   readonly revocations: Source<RevocationsAnswer>;
   readonly ledger: Source<LedgerCheck>;
   readonly forged: Source<ForgedPasses>;
+  /** Whether the dashboard has an accepted seal key (screen G). */
+  readonly sealKeyConfigured: boolean;
   /** When each service that is down was first seen not answering (screen D). */
   readonly downSince?: Partial<Readonly<Record<ServiceName, string>>>;
 }
@@ -128,7 +132,7 @@ const problem = (text: string, next: string): Problem => ({
 
 export function nowView(input: NowInput): NowView {
   const { now } = input;
-  const verdict = ledgerVerdict(input.ledger);
+  const verdict = ledgerVerdict(input.ledger, input.sealKeyConfigured);
   const verified = verdict.kind === "verified" ? verdict.check.ledger : undefined;
   const label = labeller(input.agents.state === "ok" ? agentsOf(input.agents.data) : undefined);
   const problems: Problem[] = [];
@@ -227,6 +231,12 @@ export function nowView(input: NowInput): NowView {
     ...(verdict.kind === "forbidden" ? ["the audit record"] : []),
     ...(input.forged.state === "forbidden" ? ["forged or broken passes"] : []),
   ];
+  // A key a service refused: grey, "sign in again", never "All clear".
+  const keyRefused =
+    verdict.kind === "refused" ||
+    [input.freshness, input.agents, input.revocations, input.forged].some(
+      (s) => s.state === "refused",
+    );
   const headlineBase: Omit<NowView["headline"], "cutOff"> =
     problems.length > 0
       ? {
@@ -237,22 +247,26 @@ export function nowView(input: NowInput): NowView {
           detail: undefined,
           problems,
         }
-      : loading
-        ? { tone: "grey", text: CHECKING, detail: undefined, problems }
-        : unseen.length > 0
-          ? {
-              // Never a green "All clear" over data the person cannot see.
-              tone: "grey",
-              text: escapeHtml("Your group cannot see everything needed to say all is clear."),
-              detail: escapeHtml(`It cannot see ${unseen.join(" or ")}. Ask whoever runs Custos.`),
-              problems,
-            }
-          : {
-              tone: "green",
-              text: escapeHtml("✓ All clear"),
-              detail: escapeHtml(`Every service answering${freshnessWords}`),
-              problems,
-            };
+      : keyRefused
+        ? { tone: "grey", text: escapeHtml(REFUSED_KEY), detail: undefined, problems }
+        : loading
+          ? { tone: "grey", text: CHECKING, detail: undefined, problems }
+          : unseen.length > 0
+            ? {
+                // Never a green "All clear" over data the person cannot see.
+                tone: "grey",
+                text: escapeHtml("Your group cannot see everything needed to say all is clear."),
+                detail: escapeHtml(
+                  `It cannot see ${unseen.join(" or ")}. Ask whoever runs Custos.`,
+                ),
+                problems,
+              }
+            : {
+                tone: "green",
+                text: escapeHtml("✓ All clear"),
+                detail: escapeHtml(`Every service answering${freshnessWords}`),
+                problems,
+              };
 
   // --- cut off recently ---
   const by = verified === undefined ? undefined : revokers(verified.records);
@@ -325,16 +339,20 @@ export function nowView(input: NowInput): NowView {
         })()
       : verdict.kind === "loading"
         ? { state: "loading", text: CHECKING }
-        : verdict.kind === "forbidden"
-          ? {
-              state: "forbidden",
-              text: escapeHtml("Your group cannot see refusals. Ask whoever runs Custos."),
-            }
-          : {
-              state: "unreadable",
-              tone: "red",
-              text: escapeHtml("Refusals cannot be counted until the audit record can be checked."),
-            };
+        : verdict.kind === "refused"
+          ? refusedKey()
+          : verdict.kind === "forbidden"
+            ? {
+                state: "forbidden",
+                text: escapeHtml("Your group cannot see refusals. Ask whoever runs Custos."),
+              }
+            : {
+                state: "unreadable",
+                tone: "red",
+                text: escapeHtml(
+                  "Refusals cannot be counted until the audit record can be checked.",
+                ),
+              };
 
   // --- forged or broken passes (the vault's count, not the audit log) ---
   const grey = (text: string) => ({ tone: "grey" as const, text: escapeHtml(text) });
@@ -342,6 +360,8 @@ export function nowView(input: NowInput): NowView {
   let forged: NowView["forged"];
   if (input.forged.state === "forbidden") {
     forged = grey("Your group cannot see forged or broken passes.");
+  } else if (input.forged.state === "refused") {
+    forged = grey(REFUSED_KEY);
   } else if (input.forged.state === "failed") {
     forged = grey(uncounted);
   } else if (input.forged.state === "ok") {

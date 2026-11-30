@@ -197,9 +197,23 @@ async function dashboard(
       url,
       headers: { ...HOST, ...(cookie === undefined ? {} : { cookie }), ...headers },
     });
+  /** The page's Sign in button: a same-origin form POST. */
+  const press = (headers: Record<string, string> = {}) =>
+    app.inject({
+      method: "POST",
+      url: "/login",
+      headers: {
+        ...HOST,
+        origin: ORIGIN,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/x-www-form-urlencoded",
+        ...headers,
+      },
+      payload: "",
+    });
   /** Starts a sign-in: the browser's pending cookie and the login identity started. */
   const start = async () => {
-    const response = await get("/login");
+    const response = await press();
     expect(response.statusCode).toBe(303);
     const pending = cookieNamed(response, PENDING_COOKIE);
     expect(pending).toBeDefined();
@@ -215,7 +229,7 @@ async function dashboard(
     expect(session).toBeDefined();
     return pair(session!);
   };
-  return { app, fake, clock, log, get, start, signIn };
+  return { app, fake, clock, log, get, press, start, signIn };
 }
 
 describe("sign-in (ADR 0022 §4)", () => {
@@ -266,7 +280,11 @@ describe("sign-in (ADR 0022 §4)", () => {
       env: { DASHBOARD_PUBLIC_URL: "https://dashboard.example.com" },
     });
     const headers = { host: "dashboard.example.com" };
-    const started = await app.inject({ method: "GET", url: "/login", headers });
+    const started = await app.inject({
+      method: "POST",
+      url: "/login",
+      headers: { ...headers, origin: "https://dashboard.example.com" },
+    });
     expect(cookieNamed(started, PENDING_COOKIE)).toContain("; Secure");
     const login = fake.calls.find((c) => c.url.pathname === "/operator/login")!;
     expect(JSON.parse(login.body!).returnTo).toBe("https://dashboard.example.com/login/done");
@@ -331,17 +349,17 @@ describe("sign-in (ADR 0022 §4)", () => {
   });
 
   it("caps sign-ins in progress: past the cap, busy in words, and identity is not asked", async () => {
-    const { get, start, fake } = await dashboard({ maxPending: 2 });
+    const { press, start, fake } = await dashboard({ maxPending: 2 });
     await start();
     await start();
-    const busy = await get("/login");
+    const busy = await press();
     expect(busy.statusCode).toBe(503);
     expect(busy.body).toContain("Too many sign-ins are in progress.");
     expect(fake.calls.filter((c) => c.url.pathname === "/operator/login")).toHaveLength(2);
   });
 
   it("caps sessions, and checks the cap before a key is released", async () => {
-    const { get, start, fake, signIn } = await dashboard({ maxSessions: 1 });
+    const { press, get, start, fake, signIn } = await dashboard({ maxSessions: 1 });
     const waiting = await start();
     await signIn();
     const full = await get(`/login/done?code=${waiting.code}`, waiting.pending);
@@ -349,7 +367,7 @@ describe("sign-in (ADR 0022 §4)", () => {
     expect(full.body).toContain("as many people signed in as it can hold");
     // The waiting sign-in's key was never minted.
     expect(fake.count(`http://identity.test/operator/login/${waiting.loginId}/release`)).toBe(0);
-    expect((await get("/login")).statusCode).toBe(503);
+    expect((await press()).statusCode).toBe(503);
   });
 
   it("ends a session when its key expires", async () => {
@@ -360,11 +378,11 @@ describe("sign-in (ADR 0022 §4)", () => {
   });
 
   it("branch A: a failed sign-in is said in words, from the refusal catalogue, never echoed", async () => {
-    const { get, start, fake } = await dashboard();
+    const { press, get, start, fake } = await dashboard();
     fake.route("POST http://identity.test/operator/login", () =>
       json(400, { error: { code: "RETURN_URL_NOT_ALLOWED" } }),
     );
-    const refused = await get("/login");
+    const refused = await press();
     expect(refused.statusCode).toBe(400);
     expect(refused.body).toContain("SSO_RETURN_URLS");
     expect(refused.body).toContain("Try again");
@@ -378,14 +396,14 @@ describe("sign-in (ADR 0022 §4)", () => {
   it("says so when identity has no company sign-in set up, or does not answer", async () => {
     const fake = fakeServices();
     fake.route("POST http://identity.test/operator/login", () => json(404, { error: "x" }));
-    const { get } = await dashboard({ fake });
-    const none = await get("/login");
+    const { press } = await dashboard({ fake });
+    const none = await press();
     expect(none.statusCode).toBe(502);
     expect(none.body).toContain("no company sign-in set up");
     fake.route("POST http://identity.test/operator/login", () => {
       throw new Error("connection refused");
     });
-    const down = await get("/login");
+    const down = await press();
     expect(down.statusCode).toBe(502);
   });
 
@@ -495,7 +513,7 @@ describe("browser and same-machine protections (ADR 0022 §4)", () => {
   it("refuses any Host but its own, on every route", async () => {
     const { app } = await dashboard();
     for (const url of ["/", "/foreign.js", "/login", "/login/done", "/api/now", "/api/session"]) {
-      for (const host of ["evil.test", "127.0.0.1:4005", "localhost:4006", ""]) {
+      for (const host of ["evil.test", "localhost:4006", "127.0.0.1:4006", ""]) {
         const response = await app.inject({ method: "GET", url, headers: { host } });
         expect(response.statusCode, `${url} ${host}`).toBe(421);
       }
@@ -510,7 +528,7 @@ describe("browser and same-machine protections (ADR 0022 §4)", () => {
       expect(response.headers["access-control-allow-origin"]).toBeUndefined();
     }
     for (const method of ["POST", "PUT", "DELETE", "PATCH"] as const) {
-      for (const url of ["/", "/api/now", "/login", "/anything"]) {
+      for (const url of ["/", "/api/now", "/anything"]) {
         const response = await app.inject({ method, url, headers: { ...HOST, cookie: session } });
         expect(response.statusCode, `${method} ${url}`).toBe(405);
       }
@@ -586,7 +604,7 @@ describe("the key stays on the server", () => {
     expect(logged).not.toMatch(/custos_(session|pending)=/);
   });
 
-  it("a key a service refuses is a red part, not the end of the session (the lockout is per address)", async () => {
+  it("a key a service refuses is said as a key problem, grey, and the session is kept (the lockout is per address)", async () => {
     const { get, signIn, fake } = await dashboard();
     const session = await signIn();
     fake.route("GET http://identity.test/agents", () =>
@@ -594,8 +612,10 @@ describe("the key stays on the server", () => {
     );
     const now = await get("/api/now", session);
     expect(now.statusCode).toBe(200);
-    expect(now.json().headline.tone).toBe("red");
-    expect(now.json().headline.problems[0].text).toContain("identity service");
+    expect(now.json().headline.tone).toBe("grey");
+    expect(now.json().headline.text).toBe("Custos refused your sign-in key. Sign in again.");
+    expect(now.json().headline.problems).toEqual([]);
+    expect(JSON.stringify(now.json())).not.toContain("not answering");
     expect((await get("/api/session", session)).statusCode).toBe(200);
   });
 });
@@ -838,13 +858,42 @@ describe("caching each part for its view's interval", () => {
     expect(fake.count("http://audit.test/records")).toBe(2);
   });
 
-  it("two sessions do not share reads: each reads with its own key", async () => {
-    const { get, signIn, fake } = await dashboard();
-    const a = await signIn();
-    const b = await signIn();
-    await get("/api/now", a);
-    await get("/api/now", b);
+  it("the audit log is pulled once per interval for every session; the other parts per session, with each key", async () => {
+    const { get, signIn, fake, clock } = await dashboard();
+    const sessions = [await signIn(), await signIn(), await signIn()];
+    await Promise.all(sessions.map((s) => get("/api/now", s)));
+    expect(fake.count("http://audit.test/records")).toBe(1);
+    expect(fake.count("http://revocation.test/revocations")).toBe(3);
+    clock.advance(15_000);
+    for (const s of sessions) await get("/api/proof", s);
     expect(fake.count("http://audit.test/records")).toBe(2);
+  });
+
+  it("the shared log is still gated by each session's own scope", async () => {
+    const fake = fakeServices();
+    const { get, signIn } = await dashboard({ fake });
+    const reader = await signIn();
+    fake.release.scopes = ["agents:read"];
+    const other = await signIn();
+    expect((await get("/api/proof", reader)).json().result.headline).toBe("✓ Verified");
+    expect((await get("/api/proof", other)).json().result.headline).toBe(
+      "Your group cannot see the audit record.",
+    );
+  });
+
+  it("a key the audit service refuses gets that answer alone; the shared log is not spoiled", async () => {
+    const fake = fakeServices();
+    const { get, signIn } = await dashboard({ fake });
+    const good = await signIn();
+    const bad = await signIn();
+    let refuse = true;
+    fake.route("GET http://audit.test/records", () =>
+      refuse ? json(401, { error: { code: "UNAUTHORIZED" } }) : json(200, clean.audit),
+    );
+    const refused = (await get("/api/proof", bad)).json();
+    expect(refused.result.headline).toBe("Custos refused your sign-in key. Sign in again.");
+    refuse = false;
+    expect((await get("/api/proof", good)).json().result.headline).toBe("✓ Verified");
   });
 });
 
@@ -914,5 +963,103 @@ describe("the seal key (screen G)", () => {
     const { get, signIn } = await dashboard({ fake });
     const proof = (await get("/api/proof", await signIn())).json();
     expect(proof.result.headline).toBe("Cannot check right now");
+  });
+});
+
+describe("review fixes (step 8b)", () => {
+  it("GET /login shows the Sign in button and starts nothing", async () => {
+    const { get, fake } = await dashboard();
+    const page = await get("/login");
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain('<form method="post" action="/login">');
+    expect(cookieNamed(page, PENDING_COOKIE)).toBeUndefined();
+    expect(fake.calls.some((c) => c.url.pathname === "/operator/login")).toBe(false);
+  });
+
+  it("a sign-in started from another site, or with no Origin, is refused and takes no place", async () => {
+    const { app, press, fake } = await dashboard({ maxPending: 1 });
+    const attempts = [
+      // An <img> or link from another page: a GET never starts anything.
+      () =>
+        app.inject({
+          method: "GET",
+          url: "/login",
+          headers: { ...HOST, "sec-fetch-site": "cross-site" },
+        }),
+      () => press({ origin: "http://evil.test", "sec-fetch-site": "cross-site" }),
+      () => press({ origin: "null" }),
+      () => app.inject({ method: "POST", url: "/login", headers: HOST }),
+      // The right Origin, but the browser says the request came from another site.
+      () => press({ "sec-fetch-site": "cross-site" }),
+      () => press({ "sec-fetch-site": "same-site" }),
+    ];
+    for (let round = 0; round < 40; round += 1) {
+      for (const attempt of attempts.slice(1)) {
+        const response = await attempt();
+        expect(response.statusCode).toBe(403);
+        expect(response.body).toContain("started from another site");
+        expect(cookieNamed(response, PENDING_COOKIE)).toBeUndefined();
+      }
+      expect((await attempts[0]!()).statusCode).toBe(200);
+    }
+    expect(fake.calls.some((c) => c.url.pathname === "/operator/login")).toBe(false);
+    // The one place is still free for the dashboard's own Sign in button.
+    expect((await press()).statusCode).toBe(303);
+    // Past the cap (32 by default; 1 here), a real start is busy, in words.
+    const busy = await press();
+    expect(busy.statusCode).toBe(503);
+    expect(busy.body).toContain("Too many sign-ins are in progress.");
+  });
+
+  it("a failed sign-in's Try again is the same form, never a link that starts one", async () => {
+    const { get } = await dashboard();
+    const failed = await get("/login/done?error=INVALID_LOGIN_CODE");
+    expect(failed.body).toContain('<form method="post" action="/login">');
+    expect(failed.body).not.toContain('href="/login"');
+  });
+
+  it("two sign-ins finishing at once with one place left: one key released, never one thrown away", async () => {
+    const fake = fakeServices();
+    const { get, start } = await dashboard({ fake, maxSessions: 1 });
+    const a = await start();
+    const b = await start();
+    // Both completions are in flight together: the place is held before the
+    // first awaits identity, so the second never asks for a key.
+    const [first, second] = await Promise.all([
+      get(`/login/done?code=${a.code}`, a.pending),
+      get(`/login/done?code=${b.code}`, b.pending),
+    ]);
+    const statuses = [first.statusCode, second.statusCode].sort();
+    expect(statuses).toEqual([200, 503]);
+    const releases = fake.calls.filter((c) => c.url.pathname.endsWith("/release"));
+    expect(releases).toHaveLength(1);
+  });
+
+  it("a release that fails gives its place back", async () => {
+    const fake = fakeServices();
+    const { get, start, signIn } = await dashboard({ fake, maxSessions: 1 });
+    const a = await start();
+    const wrong = await get(`/login/done?code=${"B".repeat(43)}`, a.pending);
+    expect(wrong.statusCode).toBe(401);
+    await signIn();
+  });
+
+  it("old bookmarks on the default address's loopback forms are sent to the one address", async () => {
+    const { app } = await dashboard();
+    for (const host of ["127.0.0.1:4005", "[::1]:4005"]) {
+      const response = await app.inject({ method: "GET", url: "/api/now?x=1", headers: { host } });
+      expect(response.statusCode).toBe(308);
+      expect(response.headers.location).toBe("http://localhost:4005/api/now?x=1");
+      const post = await app.inject({ method: "POST", url: "/logout", headers: { host } });
+      expect(post.statusCode).toBe(421);
+    }
+  });
+
+  it("with DASHBOARD_PUBLIC_URL set, only its host is accepted", async () => {
+    const { app } = await dashboard({ env: { DASHBOARD_PUBLIC_URL: "http://localhost:4005" } });
+    for (const host of ["127.0.0.1:4005", "[::1]:4005"]) {
+      const response = await app.inject({ method: "GET", url: "/", headers: { host } });
+      expect(response.statusCode).toBe(421);
+    }
   });
 });

@@ -31,6 +31,7 @@ From `docs/build-plan.md`, Phase 8b DONE:
 └──────────────────────────────────────────────┘
 ```
 
+- **The button starts the sign-in** as a form on the dashboard's own page (`POST /login`); a link or another site cannot start one (step 8b). `/login` opened directly shows the same button.
 - **Signed in, but the group may see nothing:** identity refuses such a sign-in before any key is made (`NO_READ_SCOPE`, or `NO_MAPPED_GROUP` for a person in no listed group), so no session exists and the dashboard never learns who it was (step 8b). The person sees the catalogue's words, for example "You signed in, but your company groups may not view anything in the dashboard. Next: Ask whoever runs Custos to give your group a read scope (SSO_GROUP_SCOPES).", and "Try again". The earlier wording "Signed in as bob@company.com. Your group cannot see anything here." cannot be reached.
 - **Sign-in failed:** the reason in words, from the refusal catalogue, and a "Try again" button.
 
@@ -125,13 +126,14 @@ A thin strip under the header turns red only when a service is down. It says whi
 
 ## States every screen handles
 
-| State                        | What the person sees                                                          |
-| ---------------------------- | ----------------------------------------------------------------------------- |
-| Loading, first time          | "Checking…" in place of the headline, never an empty table                    |
-| Data's service not answering | Red line naming the service, and the last good data greyed with "as of 14:02" |
-| Group may not see this view  | "Your group cannot see grants. Ask whoever runs Custos."                      |
-| Nothing yet (new install)    | The first-visit screen below, in place of all three views                     |
-| Session expired              | Sign-in screen, with "Your sign-in ran out. Sign in again."                   |
+| State                        | What the person sees                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Loading, first time          | "Checking…" in place of the headline, never an empty table                                                               |
+| Data's service not answering | Red line naming the service, and the last good data greyed with "as of 14:02"                                            |
+| Group may not see this view  | "Your group cannot see grants. Ask whoever runs Custos."                                                                 |
+| Nothing yet (new install)    | The first-visit screen below, in place of all three views                                                                |
+| Session expired              | Sign-in screen, with "Your sign-in ran out. Sign in again."                                                              |
+| Key refused by a service     | Grey "Custos refused your sign-in key. Sign in again." on what it could not read; never red, never "All clear" (step 8b) |
 
 ## First visit — no agents yet (founder, 2026-11-15)
 

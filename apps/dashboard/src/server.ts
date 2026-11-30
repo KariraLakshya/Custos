@@ -18,6 +18,7 @@ import {
   createSessions,
   READ_SCOPES,
   type ReadScope,
+  type Reservation,
   type Session,
   type Sessions,
 } from "./sessions.js";
@@ -83,8 +84,16 @@ const whoQuerySchema = z.strictObject({
 });
 const noQuerySchema = z.strictObject({});
 
+/**
+ * Starting a sign-in is a form POST from the dashboard's own pages, never a
+ * link: a GET could be fired by any other site (an `<img>`), filling the
+ * sign-ins in progress for everyone.
+ */
+const signInForm = (label: string): string =>
+  `<form method="post" action="/login"><button type="submit">${label}</button></form>`;
+
 /** A small page of words: sign-in results. Every string is escaped. */
-function page(title: string, lines: readonly string[], extra = ""): string {
+function page(title: string, lines: readonly string[], extra = "", button = "Try again"): string {
   const body = lines.map((line) => `<p>${escapeHtml(line)}</p>`).join("\n");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -92,7 +101,7 @@ function page(title: string, lines: readonly string[], extra = ""): string {
 <title>${escapeHtml(title)}</title></head>
 <body><h1>CUSTOS</h1>
 ${body}
-<p><a href="/login">Try again</a></p>
+${signInForm(button)}
 </body></html>`;
 }
 
@@ -100,6 +109,17 @@ function refusalPage(code: string): string {
   const entry = refusalFor(code);
   return page("Sign-in failed", [entry.meaning, `Next: ${entry.nextStep}`]);
 }
+
+/** `GET /login`: the sign-in button; starts nothing by itself. */
+const SIGN_IN_PAGE = page("Sign in", ["Sign in with your company account to see your agents."]);
+
+const CROSS_SITE = page("Sign-in refused", [
+  "This sign-in was started from another site, so it was not started.",
+  "Next: Open the dashboard and press Sign in there.",
+]);
+
+/** Identity may take a moment to mint a key; a release cut short would lose it. */
+const RELEASE_TIMEOUT_MS = 30_000;
 
 const TOO_MANY = page("Too many people signed in", [
   "The dashboard has as many people signed in as it can hold.",
@@ -113,6 +133,10 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
   // compiled server in dist/, not next to the source in src/; tests inject it.
   const assetDir = options.assetDir ?? here;
   const doFetch = boundedFetch(options.fetch ?? fetch, { timeoutMs: config.readTimeoutMs });
+  const releaseFetch = boundedFetch(options.fetch ?? fetch, {
+    timeoutMs: Math.max(RELEASE_TIMEOUT_MS, config.readTimeoutMs),
+  });
+  const sealKeyConfigured = config.sealKeys.length > 0;
   const sessions: Sessions<SessionReads> = createSessions({
     clock,
     ...(options.maxPending === undefined ? {} : { maxPending: options.maxPending }),
@@ -167,7 +191,17 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
 
   // DNS rebinding: a page on another name that resolves here is refused.
   app.addHook("onRequest", async (request, reply) => {
-    if (request.headers.host !== config.publicHost) {
+    const host = request.headers.host ?? "";
+    // The default address's loopback spellings (old bookmarks): sent to the
+    // one address, so there is one cookie jar and one Origin. IP literals
+    // cannot be rebound by DNS.
+    if (
+      config.loopbackAliases.includes(host) &&
+      (request.method === "GET" || request.method === "HEAD")
+    ) {
+      return reply.redirect(`${config.publicOrigin}${request.url}`, 308);
+    }
+    if (host !== config.publicHost) {
       return reply
         .code(421)
         .type("text/plain; charset=utf-8")
@@ -222,7 +256,19 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
   const words = (reply: FastifyReply, status: number, html: string) =>
     reply.code(status).type("text/html; charset=utf-8").send(html);
 
-  app.get("/login", async (request, reply) => {
+  app.get("/login", async (_request, reply) => words(reply, 200, SIGN_IN_PAGE));
+
+  app.post("/login", async (request, reply) => {
+    // Only the dashboard's own pages may start a sign-in: another site's
+    // request is refused before it takes one of the places in progress.
+    const site = request.headers["sec-fetch-site"];
+    if (
+      request.headers.origin !== config.publicOrigin ||
+      (site !== undefined && site !== "same-origin")
+    ) {
+      request.log.info({ code: "CROSS_SITE_SIGN_IN" }, "dashboard sign-in refused");
+      return words(reply, 403, CROSS_SITE);
+    }
     if (sessions.sessionsFull()) return words(reply, 503, TOO_MANY);
     if (sessions.pendingFull()) return words(reply, 503, refusalPage("SSO_BUSY"));
     let started: { loginId: string; authorizationUrl: string } | undefined;
@@ -303,12 +349,30 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
       request.log.info({ code: "INVALID_LOGIN_CODE" }, "dashboard sign-in refused");
       return words(reply, 401, refusalPage("INVALID_LOGIN_CODE"));
     }
-    // Before the key is released: a key minted and then dropped could not be revoked.
-    if (sessions.sessionsFull()) return words(reply, 503, TOO_MANY);
+    // A place is held before the key is released, synchronously, so two
+    // sign-ins finishing at once cannot both be released into one place: a
+    // key minted and then dropped could not be revoked.
+    const reservation = sessions.reserve();
+    if (reservation === null) return words(reply, 503, TOO_MANY);
+    try {
+      return await finish(request, reply, loginId, loginCode, reservation);
+    } finally {
+      reservation.release();
+    }
+  });
+
+  async function finish(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    loginId: string,
+    loginCode: string,
+    reservation: Reservation,
+  ) {
     let released: z.infer<typeof releasedSchema> | undefined;
     let code = "UNKNOWN";
     try {
-      const response = await doFetch(
+      // A longer timeout than reads: cut short, a key identity minted is lost.
+      const response = await releaseFetch(
         new URL(`/operator/login/${loginId}/release`, config.services.identity),
         {
           method: "POST",
@@ -339,14 +403,16 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
       request.log.warn({ code }, "dashboard sign-in refused");
       return words(reply, code === "INVALID_LOGIN_CODE" ? 401 : 502, refusalPage(code));
     }
-    const sessionId = sessions.create({
-      key: released.operatorKey,
-      person: released.name,
-      scopes: new Set(released.scopes as ReadScope[]),
-      expiresAt: new Date(released.expiresAt),
-      state: newSessionReads(),
-    });
-    if (sessionId === null) return words(reply, 503, TOO_MANY);
+    const sessionId = sessions.create(
+      {
+        key: released.operatorKey,
+        person: released.name,
+        scopes: new Set(released.scopes as ReadScope[]),
+        expiresAt: new Date(released.expiresAt),
+        state: newSessionReads(),
+      },
+      reservation,
+    );
     request.log.info({ sessions: sessions.size }, "dashboard sign-in finished");
     reply.header("set-cookie", [
       clearPending,
@@ -361,12 +427,9 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
         "Signed in",
         ["Signed in. Opening the dashboard…"],
         '\n<meta http-equiv="refresh" content="0;url=/">',
-      ).replace(
-        '<p><a href="/login">Try again</a></p>',
-        '<p><a href="/">Open the dashboard</a></p>',
-      ),
+      ).replace(signInForm("Try again"), '<p><a href="/">Open the dashboard</a></p>'),
     );
-  });
+  }
 
   app.post("/logout", async (request, reply) => {
     // Only the dashboard's own pages may sign someone out.
@@ -429,6 +492,7 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
         reader.read(session, "forged"),
       ]);
     return nowView({
+      sealKeyConfigured,
       now: clock.now(),
       health,
       freshness,
@@ -448,6 +512,7 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
       reader.read(session, "ledger"),
     ]);
     return whoView({
+      sealKeyConfigured,
       agents,
       grants,
       revocations,
@@ -462,6 +527,7 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
       reader.read(session, "agents"),
     ]);
     return proofView({
+      sealKeyConfigured,
       ledger,
       agents,
       ...(query.agent === undefined ? {} : { agentDid: query.agent }),
@@ -475,7 +541,14 @@ export async function buildServer(options: DashboardServerOptions = {}): Promise
       reader.read(session, "revocations"),
       reader.read(session, "ledger"),
     ]);
-    return startView({ person: session.person, agents, grants, revocations, ledger });
+    return startView({
+      person: session.person,
+      agents,
+      grants,
+      revocations,
+      ledger,
+      sealKeyConfigured,
+    });
   });
 
   // Anything else: GET serves the page as before; /api/* never does.

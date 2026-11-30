@@ -64,3 +64,25 @@ describe("dashboard env", () => {
     expect(() => loadDashboardEnv({ [name]: value })).toThrow(/Invalid environment configuration/);
   });
 });
+
+describe("dashboard env, review fixes", () => {
+  it.each(["not a url", "://", "localhost:4005"])(
+    "refuses DASHBOARD_PUBLIC_URL=%s with a configuration error, not a crash",
+    (value) => {
+      expect(() => loadDashboardEnv({ DASHBOARD_PUBLIC_URL: value })).toThrow(
+        /Invalid environment configuration/,
+      );
+    },
+  );
+
+  it("accepts the loopback forms only for the default address", () => {
+    expect(dashboardConfig(loadDashboardEnv({})).loopbackAliases).toEqual([
+      "127.0.0.1:4005",
+      "[::1]:4005",
+    ]);
+    expect(
+      dashboardConfig(loadDashboardEnv({ DASHBOARD_PUBLIC_URL: "http://localhost:4005" }))
+        .loopbackAliases,
+    ).toEqual([]);
+  });
+});

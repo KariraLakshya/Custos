@@ -234,16 +234,11 @@ export function createReader(deps: {
     session: Session<SessionReads>,
     name: K,
     part: Part<PartTypes[K]>,
+    options: { readonly keyAnswersOnly?: boolean } = {},
   ): Promise<Source<PartTypes[K]>> {
     const { service } = PARTS[name];
     const out = await load(name, session.key);
     const readAt = clock.now().toISOString();
-    // A `401` on a read the session's scopes allow is a failed part, not
-    // the end of the session: the services' lockout is per source address,
-    // and every session reads from this one, so ten bad keys typed on the
-    // same host would otherwise sign everyone out (and each sign-in again
-    // would mint a key nothing can revoke). The session ends with its key's
-    // expiry or a sign-out (ADR 0022 §4).
     let source: Source<PartTypes[K]>;
     if (out.kind === "ok") {
       source = { state: "ok", data: out.data, readAt };
@@ -251,6 +246,15 @@ export function createReader(deps: {
       delete part.failedSince;
     } else if (out.kind === "forbidden") {
       source = { state: "forbidden", service };
+    } else if (out.kind === "unauthorized") {
+      // A `401` on a read the session's scopes allow: the service refused
+      // this key (revoked, or the services' per-address lockout). Said as a
+      // key problem, grey, and the session is kept: the lockout is per
+      // source address and every session reads from this one, so ending
+      // sessions on it would let bad keys typed on this host sign everyone
+      // out (each new sign-in minting a key nothing can revoke). The
+      // session ends with its key's expiry or a sign-out (ADR 0022 §4).
+      source = { state: "refused", service };
     } else {
       part.failedSince ??= readAt;
       source = {
@@ -258,6 +262,10 @@ export function createReader(deps: {
         service,
         ...(part.lastGood === undefined ? {} : { lastGood: part.lastGood }),
       };
+    }
+    // On the shared part, an answer about this key is this session's alone.
+    if (options.keyAnswersOnly && (source.state === "refused" || source.state === "forbidden")) {
+      return source;
     }
     part.source = source;
     part.at = clock.now().getTime();
@@ -273,12 +281,40 @@ export function createReader(deps: {
     | undefined;
   const healthDownSince: Partial<Record<ServiceName, string>> = {};
 
+  // The audit log is the same for every key with `audit:read`, and its check
+  // reads the whole log: one pull and check per interval for the whole
+  // dashboard, not one per session. The scope is still checked per session
+  // before it is served. A key the audit service refuses gets that answer
+  // alone; it is not cached for the others.
+  const sharedLedger: Part<LedgerCheck> = {};
+
+  function refreshShared(session: Session<SessionReads>): Promise<Source<LedgerCheck>> {
+    return refresh(session, "ledger", sharedLedger, { keyAnswersOnly: true });
+  }
+
   return {
     async read(session, name) {
       const spec = PARTS[name];
       // Gated by the session's own scopes, so closing the open reads later
       // changes nothing here (ADR 0022 §3).
       if (!session.scopes.has(spec.scope)) return { state: "forbidden", service: spec.service };
+      if (name === "ledger") {
+        const shared = sharedLedger;
+        const fresh = shared.at !== undefined && clock.now().getTime() - shared.at < spec.ttlMs;
+        if (fresh && shared.source !== undefined) {
+          return shared.source as Source<PartTypes[typeof name]>;
+        }
+        const joined = shared.inflight !== undefined;
+        shared.inflight ??= refreshShared(session).finally(() => {
+          delete shared.inflight;
+        });
+        const result = await shared.inflight;
+        // Another session's key was refused: that answer is not this one's.
+        if (joined && (result.state === "refused" || result.state === "forbidden")) {
+          return (await refreshShared(session)) as Source<PartTypes[typeof name]>;
+        }
+        return result as Source<PartTypes[typeof name]>;
+      }
       const reads = session.state;
       let part = reads.get(name) as Part<PartTypes[typeof name]> | undefined;
       if (part === undefined) {
@@ -336,7 +372,11 @@ export function createReader(deps: {
 
     downSince(session, fromHealth) {
       const since: Partial<Record<ServiceName, string>> = { ...fromHealth };
-      for (const [name, part] of session.state) {
+      const parts: [PartName, Part<unknown>][] = [
+        ...session.state,
+        ["ledger", sharedLedger as Part<unknown>],
+      ];
+      for (const [name, part] of parts) {
         const service = PARTS[name].service;
         const failed = part.failedSince;
         if (failed === undefined) continue;

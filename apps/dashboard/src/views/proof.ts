@@ -8,6 +8,8 @@ import {
   didText,
   forbidden,
   labeller,
+  REFUSED_KEY,
+  refusedKey,
   type AgentsAnswer,
   type LedgerCheck,
   type Panel,
@@ -25,6 +27,8 @@ type Verified = Extract<LedgerCheck, { ok: true }>;
 export type LedgerVerdict =
   | { readonly kind: "loading" }
   | { readonly kind: "forbidden" }
+  /** The audit service refused the session's key: grey, "sign in again". */
+  | { readonly kind: "refused" }
   | { readonly kind: "verified"; readonly check: Verified }
   | {
       readonly kind: "tampered" | "needs-a-person" | "cannot-check";
@@ -62,10 +66,19 @@ const KEEP_AS_IS =
   "Do not delete or repair anything. Keep the audit database as it is and tell whoever is responsible for security.";
 const INDEPENDENT = "For an independent check, run: custos audit-log";
 
-/** The Proof result for a ledger read, in the three kinds `custos audit-log` uses. */
-export function ledgerVerdict(source: Source<LedgerCheck>): LedgerVerdict {
+/**
+ * The Proof result for a ledger read, in the three kinds `custos audit-log`
+ * uses. `sealKeyConfigured`: whether the dashboard has any accepted seal key
+ * (`DASHBOARD_AUDIT_SEAL_KEYS`), which decides screen G's words for a seal
+ * under a key it does not accept.
+ */
+export function ledgerVerdict(
+  source: Source<LedgerCheck>,
+  sealKeyConfigured: boolean,
+): LedgerVerdict {
   if (source.state === "loading") return { kind: "loading" };
   if (source.state === "forbidden") return { kind: "forbidden" };
+  if (source.state === "refused") return { kind: "refused" };
   const cannotCheck = (code: string, meaning: string, nextStep: string): LedgerVerdict => ({
     kind: "cannot-check",
     meaning,
@@ -96,7 +109,8 @@ export function ledgerVerdict(source: Source<LedgerCheck>): LedgerVerdict {
         "Check that the audit service is running.",
       );
     case "BAD_RESPONSE":
-      if (error.status === 401 || error.status === 403) return { kind: "forbidden" };
+      if (error.status === 401) return { kind: "refused" };
+      if (error.status === 403) return { kind: "forbidden" };
       return cannotCheck(
         error.code,
         "The audit service's answer was not in the shape the dashboard expects.",
@@ -118,7 +132,11 @@ export function ledgerVerdict(source: Source<LedgerCheck>): LedgerVerdict {
       return needsAPerson(error.key, error.configured, error.code);
     case "SEAL_INVALID":
       if (error.error.code === "UNTRUSTED_KEY") {
-        return needsAPerson(error.error.key, true, `${error.code}/${error.error.code}`);
+        return needsAPerson(
+          error.error.key,
+          sealKeyConfigured,
+          `${error.code}/${error.error.code}`,
+        );
       }
       return tampered(
         `${error.code}/${error.error.code}`,
@@ -251,10 +269,12 @@ export interface ProofView {
 export function proofView(input: {
   readonly ledger: Source<LedgerCheck>;
   readonly agents: Source<AgentsAnswer>;
+  /** Whether the dashboard has an accepted seal key (screen G). */
+  readonly sealKeyConfigured: boolean;
   /** Narrow the list to one agent (DONE point 2: proof for the agent that was cut off). */
   readonly agentDid?: string;
 }): ProofView {
-  const verdict = ledgerVerdict(input.ledger);
+  const verdict = ledgerVerdict(input.ledger, input.sealKeyConfigured);
   const agents = input.agents.state === "ok" ? agentsOf(input.agents.data) : undefined;
   const label = labeller(agents);
   const filter = [...(agents?.values() ?? [])].map((agent) => ({
@@ -278,6 +298,12 @@ export function proofView(input: {
           lines: [escapeHtml("Ask whoever runs Custos.")],
         },
         entries: forbidden("the audit record"),
+        filter,
+      };
+    case "refused":
+      return {
+        result: { tone: "grey", icon: "", headline: escapeHtml(REFUSED_KEY), lines: [] },
+        entries: refusedKey(),
         filter,
       };
     case "verified":
