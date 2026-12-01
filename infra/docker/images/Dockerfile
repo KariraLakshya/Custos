@@ -12,7 +12,7 @@
 
 # Node 22 LTS, Debian bookworm slim, pinned by digest, named once here so
 # Dependabot (docker ecosystem) can read and bump it. Bump it deliberately.
-FROM node:22-bookworm-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS node-base
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS node-base
 
 # ---------------------------------------------------------------------------
 # builder: install from the lockfile, build every package, then lay out one
