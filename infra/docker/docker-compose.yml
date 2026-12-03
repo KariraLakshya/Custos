@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: custos
       POSTGRES_PASSWORD: custos
@@ -20,7 +20,7 @@ services:
   # who can change the main database must not reach these copies. Its schema
   # and dev roles are created on first start (an empty volume) only.
   seal-store:
-    image: postgres:16-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: custos_seal_admin
       POSTGRES_PASSWORD: custos_seal_admin
