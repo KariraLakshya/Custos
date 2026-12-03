@@ -4,7 +4,10 @@
 # services' network namespace: no host Node, no source mount.
 #   operator key (custos-admin) → store the stand-in tool passwords →
 #   register → verify → use before grant: denied → grant → use: allowed →
-#   other tool: denied → revoke → use: AGENT_REVOKED
+#   other tool: denied → revoke → use: AGENT_REVOKED →
+#   dashboard: signed out 401 → sign in as alice through the stack's company
+#   login → /api/session, /api/now, /api/proof (Verified with the seal key
+#   up.sh gave it) → sign out → 401 (ADR 0022 §4, §5)
 # The operator key is created, used and revoked inside the container; it is
 # never on a host command line or in this script's output.
 #
@@ -135,6 +138,58 @@ fi
 
 expect_denied use-after-revoke AGENT_REVOKED mock-database query '{"table":"customers"}'
 
+# The dashboard, signed in as a person would be: the browser's part of the
+# company login is played here with fetch (Keycloak's form, then identity's
+# callback, then /login/done with the pending cookie). The key stays in the
+# dashboard; this sees only cookies and the /api answers.
+if node --input-type=module -e '
+const D = "http://localhost:4005";
+const fail = (m) => { console.log("  FAIL dashboard: " + m); process.exit(1); };
+const ok = (m) => console.log("  ok   dashboard: " + m);
+const cookie = (r, name) => r.headers.getSetCookie().map((c) => c.split(";")[0]).find((c) => c.startsWith(name + "=") && c !== name + "=");
+const jar = new Map();
+const keep = (r) => { for (const c of r.headers.getSetCookie()) { const pair = c.split(";")[0]; const i = pair.indexOf("="); jar.set(pair.slice(0, i), pair.slice(i + 1)); } };
+const kc = () => [...jar].map(([k, v]) => k + "=" + v).join("; ");
+
+const out = await fetch(D + "/api/now");
+if (out.status !== 401) fail("signed out, /api/now answered " + out.status);
+ok("signed out, /api/now is 401");
+const start = await fetch(D + "/login", { method: "POST", headers: { origin: D, "content-type": "application/x-www-form-urlencoded" }, body: "", redirect: "manual" });
+const pending = cookie(start, "custos_pending");
+if (start.status !== 303 || !pending) fail("/login answered " + start.status);
+const form = await fetch(start.headers.get("location"), { redirect: "manual" });
+keep(form);
+const action = /<form[^>]*action="([^"]+)"/.exec(await form.text())?.[1]?.replaceAll("&amp;", "&");
+if (!action) fail("no company login form (HTTP " + form.status + ")");
+const posted = await fetch(action, {
+  method: "POST",
+  redirect: "manual",
+  headers: { "content-type": "application/x-www-form-urlencoded", cookie: kc() },
+  body: new URLSearchParams({ username: "alice", password: "alice-dev-password", credentialId: "" }).toString(),
+});
+if (posted.status !== 302 && posted.status !== 303) fail("company login answered " + posted.status);
+const callback = await fetch(posted.headers.get("location"), { redirect: "manual" });
+const back = callback.headers.get("location") ?? "";
+if (callback.status !== 303 || !back.startsWith(D + "/login/done?code=")) fail("identity did not return to /login/done (HTTP " + callback.status + ")");
+const done = await fetch(back, { headers: { cookie: pending }, redirect: "manual" });
+const session = cookie(done, "custos_session");
+if (done.status !== 200 || !session) fail("/login/done answered " + done.status + " with no session");
+const read = async (path) => { const r = await fetch(D + path, { headers: { cookie: session } }); if (r.status !== 200) fail(path + " answered " + r.status); return r.json(); };
+const me = await read("/api/session");
+if (me.person !== "alice@custos.local" || me.scopes.length !== 4) fail("/api/session: " + JSON.stringify(me));
+ok("signed in as " + me.person + " with " + me.scopes.join(", "));
+const now = await read("/api/now");
+if (typeof now.headline?.text !== "string") fail("/api/now has no headline");
+ok("/api/now: " + now.headline.text + (now.headline.cutOff ? " · " + now.headline.cutOff : ""));
+const proof = await read("/api/proof");
+if (proof.result.headline !== "✓ Verified") fail("/api/proof: " + proof.result.headline + " — " + (proof.result.lines[0] ?? ""));
+ok("/api/proof: " + proof.result.headline + ", " + proof.result.lines[0]);
+const bye = await fetch(D + "/logout", { method: "POST", headers: { cookie: session, origin: D }, redirect: "manual" });
+const after = await fetch(D + "/api/now", { headers: { cookie: session } });
+if (bye.status !== 303 || after.status !== 401) fail("sign-out: " + bye.status + ", then /api/now " + after.status);
+ok("signed out again, /api/now is 401");
+'; then :; else fails=$((fails + 1)); fi
+
 echo "  info $fails inner failure(s)"
 [ "$fails" -eq 0 ]
 EOS
@@ -148,5 +203,5 @@ fail_count=$(grep -c '^  FAIL' "$work/out")
 if [ "$status" -ne 0 ] && [ "$fail_count" -eq 0 ]; then
   bad "tools container exited $status"
 fi
-grep -q '^  ok   use-after-revoke' "$work/out" || [ "$fail_count" -gt 0 ] || bad "lifecycle did not reach the final step"
+grep -q '^  ok   dashboard: signed out again' "$work/out" || [ "$fail_count" -gt 0 ] || bad "lifecycle did not reach the final step"
 finish lifecycle

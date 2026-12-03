@@ -135,10 +135,12 @@ What the controls above **don't** cover, stated so nobody assumes otherwise. Thi
 **Single-instance assumptions**
 
 - The **replay cache** and the **auth lockout** are in memory, so they're correct for one instance of each service only.
+- **Dashboard sessions** (ADR 0022 §4, step 8b) are in the dashboard process's memory: the signed-in person's read-only key, mapped to a random 32-byte `HttpOnly`, `SameSite=Strict` session cookie, never sent to the browser or logged. Correct for one dashboard instance only; a restart signs everyone out. Signing out ends the session but **not the key**, which lasts until its own expiry (at most `SSO_SESSION_HOURS`): no route revokes a control-plane key yet. Anyone who can read that process's memory can read with the keys of everyone signed in, and only read (the key holds read scopes only, which identity enforces).
+- **The dashboard's sign-in return address** must equal an entry of identity's `SSO_RETURN_URLS` character for character, so identity is never an open redirect; the key is released only to the browser that holds the pending cookie and brings back the one-time code (60 s, single use).
 
 **Information disclosure**
 
-- `GET /records` (audit) and `GET /revocations` are open, so anyone who can reach them sees agent DIDs, tools, decisions, and the operators' names, which for SSO operators are their **email addresses**. This lasts until the dashboard gets SSO and an `audit:read` scope (ADR 0008, decision 3).
+- `GET /records` (audit) and `GET /revocations` are open, so anyone who can reach them sees agent DIDs, tools, decisions, and the operators' names, which for SSO operators are their **email addresses**. This lasts until the dashboard page moves onto its own `/api/*` and these reads close (ADR 0008 decision 3, ADR 0022 §3; the dashboard's sign-in and `/api/*` exist since step 8b, the closing is step 9).
 
 **Denial of service**
 

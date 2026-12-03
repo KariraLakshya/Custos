@@ -4,6 +4,7 @@ import {
   cutOffsOf,
   forbidden,
   grantsOf,
+  refusedKey,
   unreadable,
   type AgentsAnswer,
   type LedgerCheck,
@@ -55,6 +56,8 @@ export interface StartInput {
   readonly grants: Source<PoliciesAnswer>;
   readonly revocations: Source<RevocationsAnswer>;
   readonly ledger: Source<LedgerCheck>;
+  /** Whether the dashboard has an accepted seal key (screen G). */
+  readonly sealKeyConfigured: boolean;
   readonly dismissed?: boolean;
 }
 
@@ -70,7 +73,7 @@ const EXAMPLE: ExamplePanel = {
 
 function steps(input: StartInput, agentCount: number): readonly Step[] {
   const granted = input.grants.state === "ok" && grantsOf(input.grants.data).length > 0;
-  const verdict = ledgerVerdict(input.ledger);
+  const verdict = ledgerVerdict(input.ledger, input.sealKeyConfigured);
   const called =
     verdict.kind === "verified" &&
     verdict.check.ledger.records.some(
@@ -98,6 +101,7 @@ export function startView(input: StartInput): Start {
     return { screen: "blocked", panel: { state: "loading", text: CHECKING } };
   }
   if (agents.state === "forbidden") return { screen: "blocked", panel: forbidden("agents") };
+  if (agents.state === "refused") return { screen: "blocked", panel: refusedKey() };
   if (agents.state === "failed") return { screen: "blocked", panel: unreadable(agents.service) };
   const count = agents.data.agents.length;
   if (count === 0) {

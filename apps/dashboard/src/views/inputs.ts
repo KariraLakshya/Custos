@@ -28,7 +28,13 @@ export type Source<T> =
       readonly lastGood?: { readonly data: T; readonly readAt: string };
     }
   /** The signed-in person's group lacks the read scope. */
-  | { readonly state: "forbidden"; readonly service: ServiceName };
+  | { readonly state: "forbidden"; readonly service: ServiceName }
+  /**
+   * The service refused the session's key (`401`): revoked, expired at the
+   * service, or the services' per-address lockout. Not an outage, so grey
+   * words, not red; never shown as "All clear" either.
+   */
+  | { readonly state: "refused"; readonly service: ServiceName };
 
 /** `GET /agents` (identity), one or more pages joined. */
 export interface AgentsAnswer {
@@ -44,6 +50,19 @@ export interface RevocationsAnswer {
   readonly asOf?: unknown;
 }
 
+/**
+ * The audit log is sealed with a key the dashboard was not told to accept
+ * (screen G). The accepted keys come only from the dashboard's own
+ * configuration (`DASHBOARD_AUDIT_SEAL_KEYS`), never from what the audit
+ * service publishes; `configured` is false when none is set at all.
+ */
+export interface SealKeyNotAccepted {
+  readonly code: "SEAL_KEY_NOT_ACCEPTED";
+  /** The key the log is sealed with, or publishes when nothing is sealed yet (multibase). */
+  readonly key: string;
+  readonly configured: boolean;
+}
+
 /** The audit log, pulled and checked with `@custos/audit-client/ledger`. */
 export type LedgerCheck =
   | {
@@ -51,14 +70,28 @@ export type LedgerCheck =
       readonly ledger: PulledAuditLedger;
       readonly delegations: readonly CheckedDelegation[];
     }
-  | { readonly ok: false; readonly error: PullAuditLedgerError | DelegationAuditError };
+  | {
+      readonly ok: false;
+      readonly error: PullAuditLedgerError | DelegationAuditError | SealKeyNotAccepted;
+    };
 
-/** How fresh the vault's view of revocations is, from the back end. */
+/** How fresh the vault's view of revocations is (vault `GET /revocations/freshness`). */
 export interface RevocationFreshness {
-  /** When the vault last confirmed the revocation list. */
-  readonly checkedAt: string;
+  /** When the vault last confirmed the revocation list; null before its first sync. */
+  readonly checkedAt: string | null;
   /** The vault says its view is older than its bound: every call is refused. */
   readonly stale: boolean;
+}
+
+/**
+ * Forged or broken passes the vault refused in the last hour (vault
+ * `GET /refusals/forged-passes`, ADR 0022 §6). An in-memory count: not
+ * evidence, names no agent, and restarts at zero with the vault.
+ */
+export interface ForgedPasses {
+  readonly lastHour: number;
+  /** When the vault started counting (its start). */
+  readonly countingSince: string;
 }
 
 export type Health = Readonly<Record<ServiceName, "answering" | "down" | "unknown">>;
@@ -203,7 +236,8 @@ export type Panel<T> =
       readonly text: Escaped;
       readonly asOf?: { readonly time: Escaped; readonly data: T };
     }
-  | { readonly state: "forbidden"; readonly text: Escaped };
+  /** Grey. `signInAgain` when the cause is the session's key, not the group. */
+  | { readonly state: "forbidden"; readonly text: Escaped; readonly signInAgain?: true };
 
 export const CHECKING = escapeHtml("Checking…");
 
@@ -212,6 +246,13 @@ export function forbidden(what: string): Panel<never> {
     state: "forbidden",
     text: escapeHtml(`Your group cannot see ${what}. Ask whoever runs Custos.`),
   };
+}
+
+/** The words for a key a service refused (see `Source`'s "refused"). */
+export const REFUSED_KEY = "Custos refused your sign-in key. Sign in again.";
+
+export function refusedKey(): Panel<never> {
+  return { state: "forbidden", text: escapeHtml(REFUSED_KEY), signInAgain: true };
 }
 
 export function unreadable<T>(
@@ -243,6 +284,8 @@ export function panelOf<A, T>(
       return { state: "loading", text: CHECKING };
     case "forbidden":
       return forbidden(what);
+    case "refused":
+      return refusedKey();
     case "failed": {
       const last = source.lastGood === undefined ? undefined : build(source.lastGood.data);
       return unreadable(

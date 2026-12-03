@@ -6,6 +6,20 @@ This is not the technical handover (that's section 0 of `CLAUDE.md`, written for
 
 ---
 
+## 2026-11-30 — The dashboard can sign people in and answer for them, behind the scenes
+
+**Commit:** on branch `feat/dashboard-backend` (Phase 8b, step 8b), pushed 2026-11-30 as a pull request.
+
+**What shipped:** the dashboard's own server, the part the new page will talk to. A person can now sign in to the dashboard with the company login (`alice` in the demo), and the server answers four questions for them: what is wrong right now, who may do what, what happened (with the audit record checked), and, for someone with no agents yet, the first steps. Today's page is unchanged and still works exactly as before; the new page that uses all this is the next step.
+
+**How it works, in plain words:** signing in uses the same company login as `custos login`. When the person comes back from it, the dashboard collects a read-only key for them and keeps it in its own memory, behind a random cookie in their browser; the key itself never reaches the browser and is never written to a log or to disk. Someone not signed in gets nothing at all. The key can only look, never change anything, and it only sees what that person's group may see: a group allowed to read the audit record but not cut-offs sees the rest in grey words, never a false "All clear". Every question to a service gives up after a few seconds, so a service that hangs shows as "not answering for 40 s" with the last good answer greyed "as of 14:05". Several open tabs share one set of reads instead of multiplying them. The top line now also names the newest cut-off ("billing-bot was cut off 5 s ago by alice@company.com"), shows forged or broken passes as one grey line, and each refusal points to its exact entry in the proof.
+
+**One change to an agreed screen:** the audit record is sealed with a key, and the dashboard now trusts only the seal key it was set up with, never whatever key the audit service happens to show. If none is set, or the record is sealed with a different one, the proof screen says "Needs a person", shows the key it saw, and says to check it with whoever runs the audit service and add it to the dashboard's setting (`DASHBOARD_AUDIT_SEAL_KEYS`). The demo and the container stack set it for you.
+
+**Why it matters:** this is the secure half of the dashboard: who may see what is enforced on the server and by the services, not by the page. It is what lets the next step close the audit and revocation reads that are still open to anyone today. The founder also added a later step to the plan: buttons on the dashboard to cut off an agent, give or remove a tool, and register an agent with a one-time setup code, usable only by groups with permission (others see the button greyed with the reason).
+
+---
+
 ## 2026-11-29 — The vault now counts forged passes, and says how fresh its cut-off list is
 
 **Commit:** on branch `feat/vault-forged-count` (Phase 8b, step 8a), pushed 2026-11-29 as a pull request.

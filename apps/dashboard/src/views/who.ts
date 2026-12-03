@@ -11,6 +11,7 @@ import {
   grantsOf,
   labeller,
   panelOf,
+  REFUSED_KEY,
   type AgentsAnswer,
   type Grant,
   type LedgerCheck,
@@ -57,6 +58,8 @@ export interface WhoInput {
   readonly grants: Source<PoliciesAnswer>;
   readonly revocations: Source<RevocationsAnswer>;
   readonly ledger: Source<LedgerCheck>;
+  /** Whether the dashboard has an accepted seal key (screen G). */
+  readonly sealKeyConfigured: boolean;
   /** The search box: filters by name, case-insensitive. */
   readonly search?: string;
 }
@@ -143,7 +146,7 @@ export function whoView(input: WhoInput): WhoView {
   };
   const grants = panelOf(input.grants, "grants", (answer) => grantsOf(answer));
   const cutOffs = panelOf(input.revocations, "cut-off agents", (answer) => cutOffsOf(answer));
-  const verdict = ledgerVerdict(input.ledger);
+  const verdict = ledgerVerdict(input.ledger, input.sealKeyConfigured);
 
   const table = panelOf(input.agents, "agents", (answer) => {
     const agents = agentsOf(answer);
@@ -171,19 +174,21 @@ export function whoView(input: WhoInput): WhoView {
               ])
             : verdict.kind === "loading"
               ? { state: "loading", text: CHECKING }
-              : verdict.kind === "forbidden"
-                ? {
-                    state: "forbidden",
-                    text: escapeHtml(
-                      "Your group cannot see the chains in use. Ask whoever runs Custos.",
-                    ),
-                  }
-                : {
-                    state: "unreadable",
-                    text: escapeHtml(
-                      "Chains cannot be shown until the audit record can be checked.",
-                    ),
-                  };
+              : verdict.kind === "refused"
+                ? { state: "forbidden", text: escapeHtml(REFUSED_KEY) }
+                : verdict.kind === "forbidden"
+                  ? {
+                      state: "forbidden",
+                      text: escapeHtml(
+                        "Your group cannot see the chains in use. Ask whoever runs Custos.",
+                      ),
+                    }
+                  : {
+                      state: "unreadable",
+                      text: escapeHtml(
+                        "Chains cannot be shown until the audit record can be checked.",
+                      ),
+                    };
 
         const mayUse: Cell =
           cut !== undefined

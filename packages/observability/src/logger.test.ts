@@ -51,6 +51,26 @@ describe("createLogger", () => {
     expect(entry.code).toBe("INVALID_LOGIN_CODE");
   });
 
+  it("redacts the dashboard's cookies, sent and set (ADR 0022 §4)", () => {
+    const { stream, lines } = captureStream();
+    const logger = createLogger({}, stream);
+    logger.info(
+      {
+        cookie: "custos_session=top",
+        req: { headers: { cookie: "custos_session=abc" } },
+        res: { headers: { "set-cookie": ["custos_session=def; HttpOnly"] } },
+        "set-cookie": "custos_pending=ghi",
+      },
+      "test",
+    );
+    const [entry] = lines();
+    expect(entry.cookie).toBe("[REDACTED]");
+    expect(entry.req.headers.cookie).toBe("[REDACTED]");
+    expect(entry.res.headers["set-cookie"]).toBe("[REDACTED]");
+    expect(entry["set-cookie"]).toBe("[REDACTED]");
+    expect(JSON.stringify(entry)).not.toMatch(/abc|def|ghi|top/);
+  });
+
   it("builds a working logger when no destination stream is given", () => {
     const logger = createLogger({ level: "silent" });
     expect(logger).toBeDefined();

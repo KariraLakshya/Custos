@@ -1,5 +1,5 @@
 import type { AuditRecord } from "@custos/core";
-import { eventSentence, principalLabel } from "@custos/contracts";
+import { eventSentence, plainText, principalLabel } from "@custos/contracts";
 import { escapeHtml, type Escaped } from "./escape.js";
 import {
   agentsOf,
@@ -8,6 +8,8 @@ import {
   didText,
   forbidden,
   labeller,
+  REFUSED_KEY,
+  refusedKey,
   type AgentsAnswer,
   type LedgerCheck,
   type Panel,
@@ -25,22 +27,58 @@ type Verified = Extract<LedgerCheck, { ok: true }>;
 export type LedgerVerdict =
   | { readonly kind: "loading" }
   | { readonly kind: "forbidden" }
+  /** The audit service refused the session's key: grey, "sign in again". */
+  | { readonly kind: "refused" }
   | { readonly kind: "verified"; readonly check: Verified }
   | {
       readonly kind: "tampered" | "needs-a-person" | "cannot-check";
       readonly meaning: string;
       readonly nextStep: string;
       readonly code: string;
+      /** For "needs-a-person": the seal key the dashboard saw and does not accept. */
+      readonly key?: string;
     };
+
+/** Screen G's next step: the dashboard's own setting, not the CLI's seal file. */
+export const ACCEPT_SEAL_KEY =
+  "Check this key with whoever runs the audit service. If it is theirs, add it to the dashboard's accepted seal keys (the DASHBOARD_AUDIT_SEAL_KEYS setting) and restart the dashboard. custos audit-log --accept-key does not change what the dashboard accepts.";
+
+/**
+ * Screen G: the record is sealed with a key the dashboard does not accept.
+ * The dashboard trusts only the keys in its configuration, never the key a
+ * running audit service publishes, so until a person adds one nothing here
+ * is shown as verified.
+ */
+function needsAPerson(key: string, configured: boolean, code: string): LedgerVerdict {
+  const shown = plainText(key, 128) ?? "(a key that cannot be shown)";
+  return {
+    kind: "needs-a-person",
+    meaning: configured
+      ? `The audit record is sealed with a key the dashboard was not told to accept: ${shown}. It may be a planned key change, or not.`
+      : `The dashboard has not been given a seal key to accept, so it cannot say whether the audit record was changed. The record's seal key is ${shown}.`,
+    nextStep: ACCEPT_SEAL_KEY,
+    code,
+    key: shown,
+  };
+}
 
 const KEEP_AS_IS =
   "Do not delete or repair anything. Keep the audit database as it is and tell whoever is responsible for security.";
 const INDEPENDENT = "For an independent check, run: custos audit-log";
 
-/** The Proof result for a ledger read, in the three kinds `custos audit-log` uses. */
-export function ledgerVerdict(source: Source<LedgerCheck>): LedgerVerdict {
+/**
+ * The Proof result for a ledger read, in the three kinds `custos audit-log`
+ * uses. `sealKeyConfigured`: whether the dashboard has any accepted seal key
+ * (`DASHBOARD_AUDIT_SEAL_KEYS`), which decides screen G's words for a seal
+ * under a key it does not accept.
+ */
+export function ledgerVerdict(
+  source: Source<LedgerCheck>,
+  sealKeyConfigured: boolean,
+): LedgerVerdict {
   if (source.state === "loading") return { kind: "loading" };
   if (source.state === "forbidden") return { kind: "forbidden" };
+  if (source.state === "refused") return { kind: "refused" };
   const cannotCheck = (code: string, meaning: string, nextStep: string): LedgerVerdict => ({
     kind: "cannot-check",
     meaning,
@@ -71,7 +109,8 @@ export function ledgerVerdict(source: Source<LedgerCheck>): LedgerVerdict {
         "Check that the audit service is running.",
       );
     case "BAD_RESPONSE":
-      if (error.status === 401 || error.status === 403) return { kind: "forbidden" };
+      if (error.status === 401) return { kind: "refused" };
+      if (error.status === 403) return { kind: "forbidden" };
       return cannotCheck(
         error.code,
         "The audit service's answer was not in the shape the dashboard expects.",
@@ -89,16 +128,15 @@ export function ledgerVerdict(source: Source<LedgerCheck>): LedgerVerdict {
         "The identity service's key could not be read, so the hand-offs between agents could not be checked.",
         "Check that the identity service is running.",
       );
+    case "SEAL_KEY_NOT_ACCEPTED":
+      return needsAPerson(error.key, error.configured, error.code);
     case "SEAL_INVALID":
       if (error.error.code === "UNTRUSTED_KEY") {
-        return {
-          kind: "needs-a-person",
-          meaning:
-            "The record is now sealed with a key the dashboard has not seen before. It may be a planned key change, or not.",
-          nextStep:
-            "Run custos audit-log; it shows the new key and how to accept it with --accept-key once you have confirmed it with whoever runs the audit service. Restarting the dashboard makes it trust the new key.",
-          code: `${error.code}/${error.error.code}`,
-        };
+        return needsAPerson(
+          error.error.key,
+          sealKeyConfigured,
+          `${error.code}/${error.error.code}`,
+        );
       }
       return tampered(
         `${error.code}/${error.error.code}`,
@@ -231,10 +269,12 @@ export interface ProofView {
 export function proofView(input: {
   readonly ledger: Source<LedgerCheck>;
   readonly agents: Source<AgentsAnswer>;
+  /** Whether the dashboard has an accepted seal key (screen G). */
+  readonly sealKeyConfigured: boolean;
   /** Narrow the list to one agent (DONE point 2: proof for the agent that was cut off). */
   readonly agentDid?: string;
 }): ProofView {
-  const verdict = ledgerVerdict(input.ledger);
+  const verdict = ledgerVerdict(input.ledger, input.sealKeyConfigured);
   const agents = input.agents.state === "ok" ? agentsOf(input.agents.data) : undefined;
   const label = labeller(agents);
   const filter = [...(agents?.values() ?? [])].map((agent) => ({
@@ -258,6 +298,12 @@ export function proofView(input: {
           lines: [escapeHtml("Ask whoever runs Custos.")],
         },
         entries: forbidden("the audit record"),
+        filter,
+      };
+    case "refused":
+      return {
+        result: { tone: "grey", icon: "", headline: escapeHtml(REFUSED_KEY), lines: [] },
+        entries: refusedKey(),
         filter,
       };
     case "verified":

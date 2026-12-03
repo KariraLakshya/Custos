@@ -107,7 +107,8 @@ services:
       - "4002:4002"
       - "4003:4003"
       - "4004:4004"
-      - "4005:4005"
+      # The dashboard only on this computer's loopback (ADR 0022 §4).
+      - "127.0.0.1:4005:4005"
       # The stack's company login (keycloak-sso below). 8280, not 8180, so it
       # never clashes with the development Keycloak from `pnpm dev`.
       - "8280:8280"
@@ -239,6 +240,11 @@ services:
       vault: { condition: service_healthy }
     environment:
       PORT: "4005"
+      # Inside the stack's own network namespace: a published port cannot
+      # reach a listener on loopback (ADR 0022 §4).
+      DASHBOARD_HOST: 0.0.0.0
+      # Public: the audit seal key it accepts, written by up.sh (screen G).
+      DASHBOARD_AUDIT_SEAL_KEYS: ${DASHBOARD_AUDIT_SEAL_KEYS:-}
     healthcheck: *custos-health
 
   # Migrations, custos-admin and the custos CLI, inside the stack's network.
